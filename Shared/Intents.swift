@@ -40,11 +40,13 @@ nonisolated struct FavoriteDoorQuery: EntityStringQuery {
     }
 }
 
-/// `LiveActivityIntent` makes the system run `perform` in the app's process even when a Control
-/// triggers it, so the app's single `AuthManager` owns the rotating refresh token.
-struct UnlockDoorIntent: LiveActivityIntent {
+/// Runs silently in whichever process the system picks (app or `TratisControls`): the Keychain item is
+/// shared through `keychain-access-groups`, and `AuthManager` serializes refreshes across processes.
+struct UnlockDoorIntent: AppIntent {
     static let title: LocalizedStringResource = "Unlock Door"
     static let description = IntentDescription("Opens one of your favorite doors.")
+    /// Never opens the app (`openAppWhenRun = false`, deprecated in iOS 26).
+    static let supportedModes: IntentModes = .background
 
     @Parameter(title: "Door") var door: FavoriteDoorEntity
 

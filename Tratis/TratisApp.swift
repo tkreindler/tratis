@@ -25,7 +25,11 @@ nonisolated struct TratisShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: UnlockDoorIntent(), phrases: [
             "Open \(\.$door) in \(.applicationName)",
+            "Open the \(\.$door) in \(.applicationName)",
             "Unlock \(\.$door) in \(.applicationName)",
+            "Unlock the \(\.$door) in \(.applicationName)",
+            "Activate \(\.$door) in \(.applicationName)",
+            "Activate the \(\.$door) in \(.applicationName)",
             "Unlock a door in \(.applicationName)",
         ], shortTitle: "Unlock Door", systemImageName: "door.left.hand.open")
     }

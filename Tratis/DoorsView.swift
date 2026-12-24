@@ -23,12 +23,12 @@ struct FavoritesView: View {
                 .refreshable { await model.reload() }
                 .sheet(isPresented: $showAllDoors) { AllDoorsView() }
                 .sheet(isPresented: $showAccount) { AccountView() }
-                .alert("Rename for Siri", isPresented: Binding(present: $renaming), presenting: renaming) { favorite in
-                    TextField(favorite.name, text: $nickname)
+                .alert("Rename", isPresented: Binding(present: $renaming), presenting: renaming) { favorite in
+                    TextField("Garage", text: $nickname)
                     Button("Save") { model.rename(favorite, to: nickname) }
                     Button("Cancel", role: .cancel) {}
-                } message: { favorite in
-                    Text("Say “Open \(favorite.nickname ?? "Garage Door") in Tratis”. Leave empty to use “\(favorite.name)”.")
+                } message: { _ in
+                    Text("Shown on the tile and used by Siri (e.g. \"Open Garage in Tratis\").")
                 }
                 .alert("Door Unavailable", isPresented: Binding(present: $unavailable), presenting: unavailable) { favorite in
                     Button("Keep", role: .cancel) {}
@@ -77,7 +77,7 @@ struct FavoritesView: View {
 
     @ViewBuilder private func menu(_ favorite: Favorite) -> some View {
         let i = model.favorites.firstIndex(of: favorite) ?? 0
-        Button("Rename for Siri", systemImage: "character.cursor.ibeam") {
+        Button("Rename", systemImage: "character.cursor.ibeam") {
             nickname = favorite.nickname ?? ""
             renaming = favorite
         }

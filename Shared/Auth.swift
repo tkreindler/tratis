@@ -73,13 +73,25 @@ nonisolated struct Tokens: Codable, Equatable, Sendable {
 /// All three values live in one `kSecClassGenericPassword` item, so a rotated refresh token
 /// and its access token are always written together.
 nonisolated struct Keychain: Sendable {
+    /// In `keychain-access-groups` of both `Tratis` and `TratisControls`, so Shortcuts and Controls see the tokens.
+    static let group = "8AS9FHGX4M.com.tristankreindler.Tratis"
     var account = "tokens"
-    private var query: [String: Any] {
+    /// Matches the item in every group this process can read.
+    private var anyGroup: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.tristankreindler.Tratis",
          kSecAttrAccount as String: account]
     }
+    private var query: [String: Any] { anyGroup.merging([kSecAttrAccessGroup as String: Self.group]) { $1 } }
 
     func load() -> Tokens? {
+        if let tokens = read(query) { return tokens }
+        // An item saved before the shared group existed: copy it in so existing sessions survive.
+        guard let legacy = read(anyGroup) else { return nil }
+        try? save(legacy)
+        return legacy
+    }
+
+    private func read(_ query: [String: Any]) -> Tokens? {
         var result: CFTypeRef?
         let q = query.merging([kSecReturnData as String: true]) { $1 }
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
@@ -94,11 +106,30 @@ nonisolated struct Keychain: Sendable {
         guard status == errSecSuccess else { throw AuthError("Keychain error \(status).") }
     }
 
-    func clear() { SecItemDelete(query as CFDictionary) }
+    /// Deletes the shared item and any legacy copy.
+    func clear() { SecItemDelete(anyGroup as CFDictionary) }
+
+    /// Exclusive across processes (app ⇄ `TratisControls`) while the returned descriptor is open.
+    /// Polls with `LOCK_NB` so the caller's actor is never blocked.
+    func lockForRefresh() async throws -> Int32 {
+        let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.tristankreindler.Tratis")
+            ?? FileManager.default.temporaryDirectory
+        let fd = open(dir.appending(path: "refresh-\(account).lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw AuthError("Couldn't open the refresh lock (errno \(errno)).") }
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            do {
+                guard code == EWOULDBLOCK || code == EINTR else { throw AuthError("Refresh lock failed (errno \(code)).") }
+                try await Task.sleep(for: .milliseconds(50))
+            } catch { close(fd); throw error }
+        }
+        return fd
+    }
 }
 
 /// Owns the tokens. Refresh tokens rotate on every use, so concurrent callers all join one
 /// in-flight refresh `Task`, and the rotated token is in the Keychain before anyone gets the new access token.
+/// Across processes, a `flock` serializes refreshes and the Keychain is re-read once it is held.
 actor AuthManager {
     /// One per process: the app and its intents must never race on a rotating refresh token.
     static let shared = AuthManager()
@@ -133,27 +164,41 @@ actor AuthManager {
     /// A token valid for at least another 60 s.
     func accessToken() async throws -> String {
         if let refreshTask { return try await refreshTask.value.access }
-        guard let tokens else { throw AuthError.notSignedIn }
+        guard let tokens = tokens ?? reload() else { throw AuthError.notSignedIn }
         return tokens.expiresAt.timeIntervalSince(now()) > 60 ? tokens.access : try await refresh().access
     }
 
     /// After a 401. Skips the network if someone already replaced the rejected token.
     func refreshedToken(rejecting rejected: String) async throws -> String {
         if let refreshTask { return try await refreshTask.value.access }
-        guard let tokens else { throw AuthError.notSignedIn }
+        guard let tokens = tokens ?? reload() else { throw AuthError.notSignedIn }
         return tokens.access != rejected ? tokens.access : try await refresh().access
+    }
+
+    /// The other process may have signed in since this one started.
+    private func reload() -> Tokens? {
+        tokens = keychain.load()
+        return tokens
     }
 
     private func refresh() async throws -> Tokens {
         guard let current = tokens else { throw AuthError.notSignedIn }
         generation += 1
         let mine = generation
-        // Created on the actor, so the body is actor-isolated; only the network await yields.
+        // Created on the actor, so the body is actor-isolated; only the lock and network awaits yield.
         let task = Task<Tokens, Error> {
             defer { if generation == mine { refreshTask = nil } }
+            let lock = try await keychain.lockForRefresh()
+            defer { close(lock) }
             do {
-                let new = try await fetch([("grant_type", "refresh_token"), ("refresh_token", current.refresh)],
-                                          fallbackRefresh: current.refresh)
+                // The other process may have rotated (or signed out) while this one waited for the lock.
+                guard let latest = keychain.load() else { throw AuthError.notSignedIn }
+                if latest.access != current.access, latest.expiresAt.timeIntervalSince(now()) > 60 {
+                    tokens = latest
+                    return latest
+                }
+                let new = try await fetch([("grant_type", "refresh_token"), ("refresh_token", latest.refresh)],
+                                          fallbackRefresh: latest.refresh)
                 try Task.checkCancellation()
                 tokens = new
                 return new

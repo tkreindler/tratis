@@ -62,6 +62,7 @@ Operational notes, architecture details, API specs, and workflows for AI agents 
   - Refresh tokens rotate on every refresh.
   - Always persist the new `refresh_token` to Keychain **before** returning/using the new `access_token`.
   - Serialize all refreshes inside a Swift `actor` with a single in-flight refresh `Task` to prevent concurrent 401s from invalidating each other's refresh token.
+  - Across processes (app ⇄ `TratisControls`), refreshes are serialized with a `flock` and the Keychain is re-read once the lock is held (see `Auth.swift` below).
   - Never share a refresh token with another client/app—each client must do its own OAuth sign-in.
 
 ### REST Endpoints
@@ -101,6 +102,9 @@ Three folders, three targets. Keep it that way unless a file clearly earns its p
 
 - **`Shared/`** (members: `Tratis` + `TratisControls`): everything an intent needs to run.
   - `Auth.swift`: `OAuth` (authorize URL, token form request, callback `code` extraction), `Keychain` (one `kSecClassGenericPassword` item holding `{access, refresh, expiresAt}` JSON so rotation is atomic), `AuthManager` actor with **`AuthManager.shared`** (one per process; the app and its intents must never race on a rotating refresh token).
+    - **Shared Keychain:** the item lives in access group `Keychain.group` = `8AS9FHGX4M.com.tristankreindler.Tratis` (hardcoded team prefix), listed in `keychain-access-groups` of both targets. That string is also the app's `application-identifier`, so items saved before the group existed are already in it. `load()` still falls back to an any-group read and copies the item into the group. `clear()` deletes every copy. Explicit `kSecAttrAccessGroup` works on Simulator and in hosted unit tests, because the Simulator build embeds the entitlement (`*-Simulated.xcent`).
+    - **Cross-process refresh lock:** `Keychain.lockForRefresh()` opens `refresh-<account>.lock` in the App Group container and takes `flock(LOCK_EX | LOCK_NB)`, polling every 50 ms so the actor is never blocked. The lock is per Keychain account, so tests with unique accounts don't contend. Inside the lock, `refresh()` re-reads the Keychain. If the access token changed and is still fresh, the other process already rotated it, so it is used with no network call. Otherwise the refresh uses the *Keychain's* refresh token, and an empty Keychain means "signed out elsewhere". The descriptor is closed by `defer`. `accessToken()`/`refreshedToken` also reload from the Keychain when in-memory tokens are nil, so a long-lived extension process sees a sign-in done in the app.
+    - Caveat: the lock is held across the token request. If iOS suspends the process mid-refresh while it holds a lock in a shared container, it can kill it (`0xdead10cc`). The window is about one request, so this was accepted.
     - `accessToken()` refreshes proactively within 60 s of expiry. `refreshedToken(rejecting:)` is for 401s: it returns the current token if someone else already rotated it.
     - One in-flight `refreshTask`, created on the actor so its body is actor-isolated. `fetch` saves to Keychain before returning. A 4xx from `/oauth/token` signs out (`AuthError.signedOut`), while 5xx/network errors keep the session.
     - `HTTP` is a closure typealias. `liveHTTP` = URLSession, plus a `Diagnostics` line per request. That's the only test seam.
@@ -110,12 +114,12 @@ Three folders, three targets. Keep it that way unless a file clearly earns its p
   - `Intents.swift`: `FavoriteDoorEntity`, `FavoriteDoorQuery: EntityStringQuery`, `UnlockDoorIntent`.
     - The query reads `FavoritesStore` directly. `suggestedEntities`/`entities(matching:)` return available favorites only and match nickname or server name. `entities(for:)` still resolves stale ones so `perform` can throw a clear "no longer available" error.
     - `DisplayRepresentation` shows the nickname as the title, the server name as subtitle, and the server name as a Siri synonym.
-    - `UnlockDoorIntent` conforms to **`LiveActivityIntent`** so the system runs `perform` in the **app process** even when the Control triggers it. The Keychain is therefore *not* shared with the extension (no keychain access group). Only favorites cross the process boundary, via the App Group.
+    - `UnlockDoorIntent` is a plain **`AppIntent`** with `supportedModes = .background` (`openAppWhenRun = false` is deprecated in iOS 26 and would warn). Shortcuts, Siri and Control Center unlock without opening the app. `perform` may run in the app *or* in `TratisControls`, which is why the Keychain is shared and refreshes are `flock`ed. (It used to be a `LiveActivityIntent`, but on device Shortcuts/Control Center still ran it where the unshared Keychain was invisible, so it failed with "Please sign in again.")
 - **`Tratis/`** (app only):
-  - `TratisApp.swift`: root (`signedIn` is read synchronously from Keychain, so there is no launch spinner), reloads on every `scenePhase == .active`, `TratisShortcuts: AppShortcutsProvider` ("Open/Unlock \(door) in Tratis"), `SignInView`.
+  - `TratisApp.swift`: root (`signedIn` is read synchronously from Keychain, so there is no launch spinner), reloads on every `scenePhase == .active`, `TratisShortcuts: AppShortcutsProvider` ("Open / Open the / Unlock / Unlock the / Activate / Activate the \(door) in Tratis", plus "Unlock a door in Tratis"; every phrase must contain `\(.applicationName)`), `SignInView`. It stays in the app target, not `Shared/`.
   - `AppModel.swift`: `@Observable` state. `favorites` is loaded synchronously in `init` (frame-1 render with no network). `didSet` saves and calls `TratisShortcuts.updateAppShortcutParameters()`. `loadDoors` reconciles favorites after each successful refresh. `propertyID` stays in standard `UserDefaults`. The old `pinned` key is no longer read.
   - `DoorsView.swift`:
-    - `FavoritesView`: a 2-column tile grid. Tap unlocks. Long-press opens a context menu (Rename for Siri / Move Up / Move Down / Remove), and hold-and-drag reorders via `.draggable` + `.dropDestination`.
+    - `FavoritesView`: a 2-column tile grid. Tap unlocks. Long-press opens a context menu (Rename / Move Up / Move Down / Remove). The Rename alert asks for just the door's name (placeholder "Garage"), not a Siri phrase, and hold-and-drag reorders via `.draggable` + `.dropDestination`.
     - Also in this file: `DoorTile`, `AllDoorsView` sheet (search; star + open buttons per row), and `AccountView` (sync status line + Diagnostics). `DiagnosticsView` offers Copy Logs + `ShareLink`.
 - **`TratisControls/`** (WidgetKit extension, bundle `com.tristankreindler.Tratis.Controls`): `UnlockDoorControl`, an `AppIntentControlConfiguration` with `ChooseDoorIntent` that runs `UnlockDoorIntent` from Control Center, the Lock Screen or the Action Button.
 - `TratisTests/TratisTests.swift`: Swift Testing. Uses the real Keychain with a unique `account` per test, `FavoritesStore(suite: "test-<UUID>")` per test, and a `Server` actor that stubs `HTTP`.
@@ -124,7 +128,7 @@ Three folders, three targets. Keep it that way unless a file clearly earns its p
 
 - Both `Tratis` and `TratisControls` have `com.apple.security.application-groups = [group.com.tristankreindler.Tratis]` (`Tratis/Tratis.entitlements`, `TratisControls/TratisControls.entitlements`).
 - With automatic signing and `REGISTER_APP_GROUPS=YES`, Xcode registers the group on first device build. If device signing complains, add the App Group in the developer portal for both App IDs.
-- No keychain access group is needed (see `LiveActivityIntent` above).
+- Both also have `keychain-access-groups = [$(AppIdentifierPrefix)com.tristankreindler.Tratis]`. The team-prefixed group is covered by the standard provisioning profile, so no portal change is needed.
 
 ## Xcode Quirks Hit So Far
 
@@ -138,4 +142,5 @@ Three folders, three targets. Keep it that way unless a file clearly earns its p
 - `UserDefaults` is not `Sendable`. `FavoritesStore` holds the suite *name* and opens `UserDefaults(suiteName:)` on use.
 - In a `nonisolated struct`, `@Parameter` warns ("'nonisolated' cannot be applied to mutable stored properties"). Leave `AppIntent` structs without `nonisolated`.
 - The TratisTests tests now run from the **`Tratis` scheme's `Tratis` test plan** (`RunAllTests`). A separate `TratisTests` scheme no longer appears in `XcodeListSchemes`.
+- **Stale SSU/NLU output:** after editing `AppShortcut` phrases, the incremental build can skip `AppIntentsSSUTraining` and leave the old `root.ssu.yaml`/`nlu` in `Tratis.app/Metadata.appintents` (the log replays the old "Training '…'" line with an old timestamp). Delete those two items and `…/Tratis.build/ssu`, then rebuild, and check that the "Training" line lists the new phrases.
 - `RenderPreview` requires `ENABLE_DEBUG_DYLIB=YES`, which breaks test linking. Flip it temporarily and set it back to `NO`. The preview thunk also times out (30 s) if a `body` type-checks slowly. Measure with `OTHER_SWIFT_FLAGS='-Xfrontend -warn-long-function-bodies=150'` and split the body.

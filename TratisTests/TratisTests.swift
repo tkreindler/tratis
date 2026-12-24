@@ -144,6 +144,31 @@ let expired = Tokens(access: "A1", refresh: "R1", expiresAt: t0 - 5)
         store.clear()
     }
 
+    /// The other process (app ⇄ `TratisControls`) holds the lock and rotates; this one reuses its tokens.
+    @Test func waitsForOtherProcessRefresh() async throws {
+        let store = try keychain(expired)
+        let otherProcess = try await store.lockForRefresh() // its own open file description, so it contends
+        let server = Server { _ in (200, tokenJSON("A3", "R3")) }
+        let auth = AuthManager(keychain: store, http: server.http, now: { t0 })
+
+        let pending = Task { try await auth.accessToken() }
+        try await Task.sleep(for: .milliseconds(200))
+        try store.save(Tokens(access: "A2", refresh: "R2", expiresAt: t0 + 3600))
+        close(otherProcess)
+        #expect(try await pending.value == "A2")
+        #expect(await server.requests.isEmpty)
+        store.clear()
+    }
+
+    @Test func picksUpSignInFromOtherProcess() async throws {
+        let store = try keychain(nil)
+        let auth = AuthManager(keychain: store, http: Server { _ in (500, "") }.http, now: { t0 })
+        await #expect(throws: AuthError.notSignedIn) { try await auth.accessToken() }
+        try store.save(Tokens(access: "A1", refresh: "R1", expiresAt: t0 + 3600))
+        #expect(try await auth.accessToken() == "A1")
+        store.clear()
+    }
+
     @Test func second401SignsOut() async throws {
         let store = try keychain(Tokens(access: "A1", refresh: "R1", expiresAt: t0 + 3600))
         let server = Server { $0.url?.path == "/oauth/token" ? (200, tokenJSON("A2", "R2")) : (401, "") }
