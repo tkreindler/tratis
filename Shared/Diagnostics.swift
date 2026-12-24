@@ -35,7 +35,7 @@ nonisolated final class Diagnostics: Sendable {
     /// Strips bearer tokens, OAuth secrets, JWTs and email addresses.
     static func redact(_ text: String) -> String {
         [(#"(?i)(bearer\s+)[^\s"',]+"#, "$1•••"),
-         (#"(?i)((?:access_token|refresh_token|id_token|code|password)["']?\s*[:=]\s*["']?)[^\s"'&,}]+"#, "$1•••"),
+         (#"(?i)((?:access_token|refresh_token|id_token|brivo_ble_credential|code|password)["']?\s*[:=]\s*["']?)[^\s"'&,}]+"#, "$1•••"),
          (#"eyJ[\w-]+\.[\w-]+\.[\w-]+"#, "•••"),
          (#"[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}"#, "•••@•••")]
             .reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }
