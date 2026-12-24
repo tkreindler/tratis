@@ -64,6 +64,8 @@ Operational notes, architecture details, API specs, and workflows for AI agents 
   - Serialize all refreshes inside a Swift `actor` with a single in-flight refresh `Task` to prevent concurrent 401s from invalidating each other's refresh token.
   - Across processes (app ⇄ `TratisControls`), refreshes are serialized with a `flock` and the Keychain is re-read once the lock is held (see `Auth.swift` below).
   - Never share a refresh token with another client/app—each client must do its own OAuth sign-in.
+- **PKCE (S256) is required in practice:** without it some accounts fail the exchange with `invalid code verifier` (seen on TestFlight). `SignInView` makes a fresh `PKCE()` (32 `SecRandomCopyBytes` → 43-char base64url verifier, `CryptoKit` SHA-256 challenge) per tap, sends `code_challenge` + `code_challenge_method=S256` on authorize and `code_verifier` on the `authorization_code` exchange only, never on `refresh_token`. Tested against the RFC 7636 Appendix B vector.
+- The Sign-In screen has a quiet **Diagnostics** button (same `DiagnosticsView` sheet) so TestFlight users can copy/share logs when sign-in itself fails.
 
 ### REST Endpoints
 
@@ -151,3 +153,4 @@ Three folders, three targets. Keep it that way unless a file clearly earns its p
 - The TratisTests tests now run from the **`Tratis` scheme's `Tratis` test plan** (`RunAllTests`). A separate `TratisTests` scheme no longer appears in `XcodeListSchemes`.
 - **Stale SSU/NLU output:** after editing `AppShortcut` phrases, the incremental build can skip `AppIntentsSSUTraining` and leave the old `root.ssu.yaml`/`nlu` in `Tratis.app/Metadata.appintents` (the log replays the old "Training '…'" line with an old timestamp). Delete those two items and `…/Tratis.build/ssu`, then rebuild, and check that the "Training" line lists the new phrases.
 - `RenderPreview` requires `ENABLE_DEBUG_DYLIB=YES`, which breaks test linking. Flip it temporarily and set it back to `NO`. The preview thunk also times out (30 s) if a `body` type-checks slowly. Measure with `OTHER_SWIFT_FLAGS='-Xfrontend -warn-long-function-bodies=150'` and split the body.
+- **Test bundle links before the app rebuilds:** `BuildProject(buildForTesting: true)` can fail with `Undefined symbol: Tratis.<new API>` right after a `Shared/`/app API change (the log warns "`TratisTests` is missing a dependency on `Tratis`"). Build again: the second build links. A stale `Cannot find ... in scope` first may need `touch` on the edited file.
