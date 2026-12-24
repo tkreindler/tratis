@@ -69,6 +69,7 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_ENTITLEMENTS": "Tratis/Tratis.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
+        "DEVELOPMENT_TEAM": "8AS9FHGX4M",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_DEBUG_DYLIB": "NO",
@@ -118,6 +119,7 @@
       "build-settings": {
         "BUNDLE_LOADER": "$(TEST_HOST)",
         "CODE_SIGN_STYLE": "Automatic",
+        "DEVELOPMENT_TEAM": "8AS9FHGX4M",
         "CURRENT_PROJECT_VERSION": "1",
         "GENERATE_INFOPLIST_FILE": "YES",
         "IPHONEOS_DEPLOYMENT_TARGET": "26.0",
@@ -147,6 +149,7 @@
       "build-settings": {
         "CODE_SIGN_ENTITLEMENTS": "TratisControls/TratisControls.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
+        "DEVELOPMENT_TEAM": "8AS9FHGX4M",
         "CURRENT_PROJECT_VERSION": "1",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "TratisControls/Info.plist",
