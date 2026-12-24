@@ -93,3 +93,25 @@ Common headers for `api.prod.stratisiot.net`:
 
 - Remote: `https://github.com/tkreindler/tratis.git` (private repo, default branch `main`).
 - Commit and push cleanly after each verified milestone. Never commit secrets, tokens, or `.mitm` captures.
+
+## Implementation Layout (Claude Opus)
+
+Five app files, one test file. Keep it that way unless a file clearly earns its place.
+
+- `Tratis/Auth.swift`: `OAuth` (authorize URL, token form request, callback `code` extraction), `Keychain` (one `kSecClassGenericPassword` item holding `{access, refresh, expiresAt}` JSON so rotation is atomic), `AuthManager` actor.
+  - `accessToken()` refreshes proactively within 60 s of expiry. `refreshedToken(rejecting:)` is for 401s: it returns the current token if someone else already rotated it.
+  - One in-flight `refreshTask`, created on the actor so its body is actor-isolated. `fetch` saves to Keychain before returning. A 4xx from `/oauth/token` signs out (`AuthError.signedOut`), while 5xx/network errors keep the session.
+  - `HTTP` is a closure typealias (`liveHTTP` = URLSession). That's the only test seam.
+- `Tratis/API.swift`: models (`User`, `Property`, `Door`), `Envelope<T>` (status/message/error plus a lossy `properties`/`locks` array), `Flex` (string-or-int), `Lossy<T>`, and `StratisAPI`. `send` does at most one forced refresh + retry on 401, then `auth.signOut()` and `APIError.unauthorized`. `x-app-*` headers are added only for `api.prod.stratisiot.net`.
+- `Tratis/AppModel.swift`: `@Observable` state. Pins and the selected property are stored in `UserDefaults` (`pinned`, `propertyID`).
+- `Tratis/TratisApp.swift`: root switch plus `SignInView`. Uses SwiftUI `@Environment(\.webAuthenticationSession)` with `preferredBrowserSession: .shared`, the SwiftUI equivalent of `prefersEphemeralWebBrowserSession = false`.
+- `Tratis/DoorsView.swift`: door list (pinned section, search, swipe/long-press to pin, tap to unlock with spinner → check/error and haptics) and `AccountView`.
+- `TratisTests/TratisTests.swift`: Swift Testing. Uses the real Keychain with a unique `account` per test. `Server` actor stubs `HTTP`.
+
+## Xcode Quirks Hit So Far
+
+- The project uses the new `project.xcproj` format with synced folders (`"kind": "folder"`). **Xcode sometimes misses a newly created file.** If a build says `Cannot find 'X' in scope` for a file that exists on disk, rename the file (or touch it) and rebuild.
+- `XcodeListTemplates` and `DocumentationSearch` return "agent isn't approved" even after `XcodeOpenWorkspace`. Workspace-scoped tools work with the `windowtab-…` identifier `XcodeOpenWorkspace` returns.
+- Unit test target template id: `com.apple.dt.unit.cocoaTouchUnitTestBundle` with option `testingSystem: "Swift Testing"`. It creates its own **`TratisTests` scheme**. Switch to it to run tests (`XcodeSwitchScheme`), then switch back to `Tratis`. The `Tratis` scheme's test plan is empty.
+- Hosted tests need `TEST_HOST=$(BUILT_PRODUCTS_DIR)/Tratis.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Tratis` and `BUNDLE_LOADER=$(TEST_HOST)` on `TratisTests`, **and `ENABLE_DEBUG_DYLIB=NO` on `Tratis`**. Otherwise Debug code lives in `Tratis.debug.dylib` and the test bundle fails to link with "Undefined symbol".
+- The app target uses `SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor`. Mark non-UI types/globals `nonisolated` (e.g. `liveHTTP`) or you get "main actor-isolated … from a nonisolated context" warnings.

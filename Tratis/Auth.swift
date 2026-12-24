@@ -1,0 +1,171 @@
+import Foundation
+import Security
+
+/// Sends a request. Swappable so tests can stub the network.
+typealias HTTP = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+nonisolated let liveHTTP: HTTP = { try await URLSession.shared.data(for: $0) }
+
+nonisolated enum OAuth {
+    static let callbackScheme = "com.stratisiot.mobile.auth"
+    static let common = [
+        ("client_id", "stratis-mobile-app"),
+        ("redirect_uri", "com.stratisiot.mobile.auth://app"),
+        ("scope", "openid profile email"),
+        ("brand", "stratis"), ("theme", "system"), ("r", "true"),
+    ]
+
+    static var authorizeURL: URL {
+        URL(string: "https://auth.stratisiot.com/oauth/authorize?" + form([("response_type", "code")] + common))!
+    }
+
+    static func tokenRequest(_ grant: [(String, String)]) -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://auth.stratisiot.com/oauth/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(form(grant + common).utf8)
+        return request
+    }
+
+    static func code(from callback: URL) throws -> String {
+        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in items.first { $0.name == name }?.value.flatMap { $0.isEmpty ? nil : $0 } }
+        guard let code = value("code") else {
+            throw AuthError(value("error_description") ?? value("error") ?? "Sign-in returned no code.")
+        }
+        return code
+    }
+
+    /// Strict form encoding: only unreserved characters pass through.
+    static func form(_ pairs: [(String, String)]) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s }
+        return pairs.map { "\(enc($0.0))=\(enc($0.1))" }.joined(separator: "&")
+    }
+}
+
+nonisolated struct AuthError: LocalizedError, Equatable {
+    var message: String
+    /// The server refused the grant: credentials are dead and the user must sign in again.
+    var signedOut = false
+    init(_ message: String, signedOut: Bool = false) { self.message = message; self.signedOut = signedOut }
+    var errorDescription: String? { message }
+    static let notSignedIn = AuthError("Please sign in again.", signedOut: true)
+}
+
+nonisolated struct Tokens: Codable, Equatable, Sendable {
+    var access: String
+    var refresh: String
+    var expiresAt: Date
+}
+
+/// All three values live in one `kSecClassGenericPassword` item, so a rotated refresh token
+/// and its access token are always written together.
+nonisolated struct Keychain: Sendable {
+    var account = "tokens"
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.tristankreindler.Tratis",
+         kSecAttrAccount as String: account]
+    }
+
+    func load() -> Tokens? {
+        var result: CFTypeRef?
+        let q = query.merging([kSecReturnData as String: true]) { $1 }
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Tokens.self, from: data)
+    }
+
+    func save(_ tokens: Tokens) throws {
+        let data: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(tokens),
+                                   kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(query as CFDictionary, data as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(query.merging(data) { $1 } as CFDictionary, nil) }
+        guard status == errSecSuccess else { throw AuthError("Keychain error \(status).") }
+    }
+
+    func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+/// Owns the tokens. Refresh tokens rotate on every use, so concurrent callers all join one
+/// in-flight refresh `Task`, and the rotated token is in the Keychain before anyone gets the new access token.
+actor AuthManager {
+    private let keychain: Keychain
+    private let http: HTTP
+    private let now: @Sendable () -> Date
+    private var tokens: Tokens?
+    private var refreshTask: Task<Tokens, Error>?
+    private var generation = 0
+
+    init(keychain: Keychain = Keychain(), http: @escaping HTTP = liveHTTP, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.keychain = keychain
+        self.http = http
+        self.now = now
+        tokens = keychain.load()
+    }
+
+    var isSignedIn: Bool { tokens != nil }
+
+    func signIn(code: String) async throws {
+        tokens = try await fetch([("grant_type", "authorization_code"), ("code", code)], fallbackRefresh: nil)
+    }
+
+    func signOut() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        tokens = nil
+        keychain.clear()
+    }
+
+    /// A token valid for at least another 60 s.
+    func accessToken() async throws -> String {
+        if let refreshTask { return try await refreshTask.value.access }
+        guard let tokens else { throw AuthError.notSignedIn }
+        return tokens.expiresAt.timeIntervalSince(now()) > 60 ? tokens.access : try await refresh().access
+    }
+
+    /// After a 401. Skips the network if someone already replaced the rejected token.
+    func refreshedToken(rejecting rejected: String) async throws -> String {
+        if let refreshTask { return try await refreshTask.value.access }
+        guard let tokens else { throw AuthError.notSignedIn }
+        return tokens.access != rejected ? tokens.access : try await refresh().access
+    }
+
+    private func refresh() async throws -> Tokens {
+        guard let current = tokens else { throw AuthError.notSignedIn }
+        generation += 1
+        let mine = generation
+        // Created on the actor, so the body is actor-isolated; only the network await yields.
+        let task = Task<Tokens, Error> {
+            defer { if generation == mine { refreshTask = nil } }
+            do {
+                let new = try await fetch([("grant_type", "refresh_token"), ("refresh_token", current.refresh)],
+                                          fallbackRefresh: current.refresh)
+                try Task.checkCancellation()
+                tokens = new
+                return new
+            } catch let error as AuthError where error.signedOut {
+                signOut()
+                throw error
+            }
+        }
+        refreshTask = task
+        return try await task.value
+    }
+
+    /// Calls the token endpoint and persists the result before returning it.
+    private func fetch(_ grant: [(String, String)], fallbackRefresh: String?) async throws -> Tokens {
+        struct Response: Decodable { var access_token: String?; var refresh_token: String?; var expires_in: Int?
+            var error: String?; var error_description: String?; var message: String? }
+        let (data, response) = try await http(OAuth.tokenRequest(grant))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let body = try? JSONDecoder().decode(Response.self, from: data)
+        let message = body?.error_description ?? body?.message ?? body?.error
+        if (400..<500).contains(status) { throw AuthError(message ?? "Session expired.", signedOut: true) }
+        guard (200..<300).contains(status), let access = body?.access_token,
+              let refresh = body?.refresh_token ?? fallbackRefresh else {
+            throw AuthError(message ?? "Sign-in server error (\(status)).")
+        }
+        let new = Tokens(access: access, refresh: refresh, expiresAt: now() + TimeInterval(body?.expires_in ?? 3600))
+        try keychain.save(new)
+        return new
+    }
+}
