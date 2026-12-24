@@ -91,10 +91,17 @@ Common headers for `api.prod.stratisiot.net`:
 
 *(Scope note: **doors only**—do not add thermostat/HVAC/device controls.)*
 
-## Git Workflow
+## Git Workflow (`dev` / `release`)
 
-- Remote: `https://github.com/tkreindler/tratis.git` (private repo, default branch `main`).
-- Commit and push cleanly after each verified milestone. Never commit secrets, tokens, or `.mitm` captures.
+- Remote: `https://github.com/tkreindler/tratis.git` (private repo).
+- **Default branch:** `dev` (replaces `main`).
+  - No direct pushes to `dev` — all changes go through PRs (no CI checks or approvals required; free-for-all PR merges).
+  - No force pushes, no branch deletion.
+- **Release branch:** `release`
+  - No direct pushes to `release`, no force pushes, no branch deletion.
+  - Only allows PRs that are a pure fast-forward to the latest `dev` (linear history / fast-forward merge).
+  - Merging into `release` triggers Xcode Cloud to build and publish to Internal TestFlight (in addition to the scheduled rebuild).
+- Never commit secrets, tokens, or `.mitm` captures.
 
 ## Implementation Layout (Claude Opus)
 
