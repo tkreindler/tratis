@@ -28,8 +28,13 @@ Operational notes, architecture details, API specs, and workflows for AI agents 
 - **Project:**
   - Path: `Tratis.xcodeproj`
   - Bundle ID: `com.tristankreindler.Tratis`
-  - Default Simulator: `iPhone 18 Pro` (iOS 27.3 Simulator)
   - Physical target: User's iPhone 17 Pro Max (via developer cert when connected).
+- **Simulator Test Matrix (iOS 27.3):**
+  - **UI changes — test across all three simulators:**
+    1. `iPhone SE (3rd generation)` (`AB2A759E-9FDC-4866-8017-898CDF55E815`) — compact screen
+    2. `iPhone 18 Pro` (`1DC96F64-9E7E-4BAD-BBCB-DE13887F8F06`) — standard Pro size
+    3. `iPhone 17 Pro Max` (`5F7A8B1B-ADDB-4787-A2FA-639B695D453A`) — large screen / user's physical device
+  - **Functionality / API-call changes:** testing on **one** of these simulators is sufficient.
 - **UI / Simulator Control:**
   - Delegate any GUI interaction (Xcode UI settings, Simulator UI control, screenshots/clicking) to `gpt-6.1-sol` (`codex`, `reasoningEffort: "low"`).
 
