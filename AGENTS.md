@@ -1,0 +1,92 @@
+# AGENTS.md
+
+Operational notes, architecture details, API specs, and workflows for AI agents working on **Tratis**.
+
+## Documentation Ownership Rules
+
+- **`README.md` (RESTRICTED — Gemini Neon ONLY):**
+  - **Only Gemini Neon (`gemini-4-neon`) may edit `README.md`.** Other agents must NOT modify `README.md`.
+  - Keep `README.md` ultra-minimal, human-readable, and completely free of fluff/slop—just the essentials a human viewing the repo needs.
+- **`AGENTS.md` (OPEN — Any Agent):**
+  - **Any agent** (Neon, Claude Opus, Codex Sol, etc.) may freely append or update `AGENTS.md`.
+  - Use this file as a dumping ground for setup specifics, Xcode quirks, simulator/device workflows, API edge cases, auth behavior, and debugging notes to keep future work fast and consistent.
+
+## Guiding Principle: Minimalism
+
+- Minimalism is the #1 priority—in **code** even more than UI.
+- Avoid unnecessary abstractions, boilerplate layers, third-party dependencies, or speculative features.
+- Prefer direct, idiomatic SwiftUI (`@Observable`, Swift concurrency `async/await`, `actor`, standard Foundation/Security/AuthenticationServices frameworks). Zero external packages unless truly necessary.
+
+## Local Xcode & Tooling Setup (macOS)
+
+- **Xcode path:** `/Applications/Xcode.app` (Xcode 27.3, build `27C47`).
+- **Important:** `xcode-select` may point to `/Library/Developer/CommandLineTools`; always pass `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when invoking `xcodebuild`, `xcrun`, `simctl`, or `mcpbridge` from the shell.
+- **Xcode External Agent Tools (MCP):**
+  - Enabled in Xcode Settings (**Always**).
+  - Registered via `t3_mcp_server_update` as `xcode` running `/Applications/Xcode.app/Contents/Developer/usr/bin/mcpbridge` with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+  - Keep `Tratis.xcodeproj` open in Xcode when using `mcpbridge` tools.
+- **Project:**
+  - Path: `Tratis.xcodeproj`
+  - Bundle ID: `com.tristankreindler.Tratis`
+  - Default Simulator: `iPhone 18 Pro` (iOS 27.3 Simulator)
+  - Physical target: User's iPhone 17 Pro Max (via developer cert when connected).
+- **UI / Simulator Control:**
+  - Delegate any GUI interaction (Xcode UI settings, Simulator UI control, screenshots/clicking) to `gpt-6.1-sol` (`codex`, `reasoningEffort: "low"`).
+
+## Backend API & OAuth Notes
+
+### OAuth 2.0 (Authorization Code + Rotating Refresh Tokens)
+
+- **Authorize URL:** `https://auth.stratisiot.com/oauth/authorize`
+  - Query params:
+    - `client_id=stratis-mobile-app`
+    - `redirect_uri=com.stratisiot.mobile.auth://app`
+    - `response_type=code`
+    - `scope=openid profile email`
+    - `brand=stratis`
+    - `theme=system`
+    - `r=true`
+  - Redirects (`302`) to `https://accounts.stratisiot.com/login?...`.
+  - Use `ASWebAuthenticationSession(url:callbackURLScheme: "com.stratisiot.mobile.auth")` with `prefersEphemeralWebBrowserSession = false` so iOS Password/Bitwarden/SMS AutoFill works.
+- **Token Endpoint:** `POST https://auth.stratisiot.com/oauth/token`
+  - `Content-Type: application/x-www-form-urlencoded; charset=UTF-8`
+  - Exchange (`grant_type=authorization_code`, `code=...`) and refresh (`grant_type=refresh_token`, `refresh_token=...`) both include `client_id`, `redirect_uri`, `scope`, `brand`, `theme`, `r`.
+  - Response: `{ status, access_token, expires_in (3600), refresh_token, token_type, id_token }`.
+- **Rotation Rule (CRITICAL):**
+  - Refresh tokens rotate on every refresh.
+  - Always persist the new `refresh_token` to Keychain **before** returning/using the new `access_token`.
+  - Serialize all refreshes inside a Swift `actor` with a single in-flight refresh `Task` to prevent concurrent 401s from invalidating each other's refresh token.
+  - Never share a refresh token with another client/app—each client must do its own OAuth sign-in.
+
+### REST Endpoints
+
+Common headers for `api.prod.stratisiot.net`:
+- `Authorization: Bearer <access_token>`
+- `Content-Type: application/json`
+- `x-app-id: com.stratisiot.mobile`
+- `x-app-version: 2.25.4`
+- `x-client-request-id: <UUID>`
+
+1. **User info:** `GET https://api.prod.stratisiot.net/v1/accounts/users/me`
+2. **Properties:** `GET https://api.prod.stratisiot.net/v2/properties?page_token=1`
+   - Property ID comes from `properties[i].name` (strip `"properties/"` prefix).
+3. **List Access Points:** `POST https://api.bc.prod.stratisiot.net/access2/lock/getuserlocks`
+   - Headers: `Authorization: Bearer <access_token>`, `Content-Type: application/json`
+   - Body: `{"property_id": "<id>", "appName": "resident-app", "appVersion": "2.25.4.382"}`
+   - Lock technologies observed:
+     - `Brivo (Online)` — unlockable over REST via `meta.access_point_id`.
+     - `Brivo (BLE)` — local BLE only (not unlockable via `/partners/brivo/unlock`).
+     - `DormaKaba (BLE)` — local BLE only (uses cert-pinned LEGIC SDK, not unlockable via REST).
+4. **Unlock Online Door:** `POST https://api.bc.prod.stratisiot.net/partners/brivo/unlock`
+   - Headers: `Authorization: Bearer <access_token>`, `Content-Type: application/json`
+   - Body: `{"property_id": "<id>", "appName": "resident-app", "appVersion": "2.25.4.382", "brivo_access_point_id": <int>}`
+   - Success response: `{"status": 0, "message": "Successfully unlocked Brivo Access Point."}`
+5. **Devices / Thermostat:**
+   - Read: `GET https://api.prod.stratisiot.net/v1/properties/<id>/devices?state=true`
+   - Set: `POST https://api.prod.stratisiot.net/v1/properties/<id>/devices/<device_id>:setThermostat`
+     - Body: `{"value": <Double>, "value_int": <Int>, "scale": "F"}`
+
+## Git Workflow
+
+- Remote: `https://github.com/tkreindler/tratis.git` (private repo, default branch `main`).
+- Commit and push cleanly after each verified milestone. Never commit secrets, tokens, or `.mitm` captures.
