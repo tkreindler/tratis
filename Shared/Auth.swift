@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -26,8 +27,9 @@ nonisolated enum OAuth {
         ("brand", "stratis"), ("theme", "system"), ("r", "true"),
     ]
 
-    static var authorizeURL: URL {
-        URL(string: "https://auth.stratisiot.com/oauth/authorize?" + form([("response_type", "code")] + common))!
+    static func authorizeURL(challenge: String) -> URL {
+        let pkce = [("code_challenge", challenge), ("code_challenge_method", "S256")]
+        return URL(string: "https://auth.stratisiot.com/oauth/authorize?" + form([("response_type", "code")] + pkce + common))!
     }
 
     static func tokenRequest(_ grant: [(String, String)]) -> URLRequest {
@@ -52,6 +54,24 @@ nonisolated enum OAuth {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s }
         return pairs.map { "\(enc($0.0))=\(enc($0.1))" }.joined(separator: "&")
+    }
+}
+
+/// RFC 7636 S256. A fresh one per sign-in attempt: the server rejects the code exchange without the verifier.
+nonisolated struct PKCE: Sendable {
+    let verifier: String
+    var challenge: String { Self.base64url(Data(SHA256.hash(data: Data(verifier.utf8)))) }
+
+    init(verifier: String) { self.verifier = verifier }
+    /// 32 random bytes → 43 base64url characters.
+    init() {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        precondition(SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess)
+        self.init(verifier: Self.base64url(Data(bytes)))
+    }
+
+    static func base64url(_ data: Data) -> String {
+        data.base64EncodedString().replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
     }
 }
 
@@ -150,8 +170,9 @@ actor AuthManager {
 
     var isSignedIn: Bool { tokens != nil }
 
-    func signIn(code: String) async throws {
-        tokens = try await fetch([("grant_type", "authorization_code"), ("code", code)], fallbackRefresh: nil)
+    func signIn(code: String, verifier: String) async throws {
+        tokens = try await fetch([("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier)],
+                                 fallbackRefresh: nil)
     }
 
     func signOut() {
