@@ -1,6 +1,6 @@
 # Tratis
 
-Minimalist iOS SwiftUI app for unlocking online apartment access points (garage gates, lobby doors, elevators) and viewing/adjusting unit thermostats.
+Minimalist iOS SwiftUI app for unlocking online apartment access points (garage gates, lobby doors, elevators).
 
 ## Requirements
 

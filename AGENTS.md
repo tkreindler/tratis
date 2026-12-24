@@ -86,10 +86,8 @@ Common headers for `api.prod.stratisiot.net`:
    - Headers: `Authorization: Bearer <access_token>`, `Content-Type: application/json`
    - Body: `{"property_id": "<id>", "appName": "resident-app", "appVersion": "2.25.4.382", "brivo_access_point_id": <int>}`
    - Success response: `{"status": 0, "message": "Successfully unlocked Brivo Access Point."}`
-5. **Devices / Thermostat:**
-   - Read: `GET https://api.prod.stratisiot.net/v1/properties/<id>/devices?state=true`
-   - Set: `POST https://api.prod.stratisiot.net/v1/properties/<id>/devices/<device_id>:setThermostat`
-     - Body: `{"value": <Double>, "value_int": <Int>, "scale": "F"}`
+
+*(Scope note: **doors only**—do not add thermostat/HVAC/device controls.)*
 
 ## Git Workflow
 
