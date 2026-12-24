@@ -97,17 +97,34 @@ Common headers for `api.prod.stratisiot.net`:
 
 ## Implementation Layout (Claude Opus)
 
-Five app files, one test file. Keep it that way unless a file clearly earns its place.
+Three folders, three targets. Keep it that way unless a file clearly earns its place.
 
-- `Tratis/Auth.swift`: `OAuth` (authorize URL, token form request, callback `code` extraction), `Keychain` (one `kSecClassGenericPassword` item holding `{access, refresh, expiresAt}` JSON so rotation is atomic), `AuthManager` actor.
-  - `accessToken()` refreshes proactively within 60 s of expiry. `refreshedToken(rejecting:)` is for 401s: it returns the current token if someone else already rotated it.
-  - One in-flight `refreshTask`, created on the actor so its body is actor-isolated. `fetch` saves to Keychain before returning. A 4xx from `/oauth/token` signs out (`AuthError.signedOut`), while 5xx/network errors keep the session.
-  - `HTTP` is a closure typealias (`liveHTTP` = URLSession). That's the only test seam.
-- `Tratis/API.swift`: models (`User`, `Property`, `Door`), `Envelope<T>` (status/message/error plus a lossy `properties`/`locks` array), `Flex` (string-or-int), `Lossy<T>`, and `StratisAPI`. `send` does at most one forced refresh + retry on 401, then `auth.signOut()` and `APIError.unauthorized`. `x-app-*` headers are added only for `api.prod.stratisiot.net`.
-- `Tratis/AppModel.swift`: `@Observable` state. Pins and the selected property are stored in `UserDefaults` (`pinned`, `propertyID`).
-- `Tratis/TratisApp.swift`: root switch plus `SignInView`. Uses SwiftUI `@Environment(\.webAuthenticationSession)` with `preferredBrowserSession: .shared`, the SwiftUI equivalent of `prefersEphemeralWebBrowserSession = false`.
-- `Tratis/DoorsView.swift`: door list (pinned section, search, swipe/long-press to pin, tap to unlock with spinner → check/error and haptics) and `AccountView`.
-- `TratisTests/TratisTests.swift`: Swift Testing. Uses the real Keychain with a unique `account` per test. `Server` actor stubs `HTTP`.
+- **`Shared/`** (members: `Tratis` + `TratisControls`): everything an intent needs to run.
+  - `Auth.swift`: `OAuth` (authorize URL, token form request, callback `code` extraction), `Keychain` (one `kSecClassGenericPassword` item holding `{access, refresh, expiresAt}` JSON so rotation is atomic), `AuthManager` actor with **`AuthManager.shared`** (one per process; the app and its intents must never race on a rotating refresh token).
+    - `accessToken()` refreshes proactively within 60 s of expiry. `refreshedToken(rejecting:)` is for 401s: it returns the current token if someone else already rotated it.
+    - One in-flight `refreshTask`, created on the actor so its body is actor-isolated. `fetch` saves to Keychain before returning. A 4xx from `/oauth/token` signs out (`AuthError.signedOut`), while 5xx/network errors keep the session.
+    - `HTTP` is a closure typealias. `liveHTTP` = URLSession, plus a `Diagnostics` line per request. That's the only test seam.
+  - `API.swift`: models (`User`, `Property`, `Door`), `Envelope<T>`, `Flex`, `Lossy<T>`, `StratisAPI` (`unlock(accessPointID:propertyID:)`). `send` does one forced refresh + retry on 401, then sign-out.
+  - `Favorites.swift`: `Favorite` (`id` = door id, `accessPointID`, `propertyID`, `name`, `nickname?`, `isAvailableOnServer`), `FavoritesStore` (JSON under `favorites` in the **App Group** `UserDefaults` suite `group.com.tristankreindler.Tratis`), `[Favorite].reconciled(with:propertyID:)` (stale detection), `doorSymbol(_:open:)`.
+  - `Diagnostics.swift`: `Diagnostics.shared`, an `OSAllocatedUnfairLock` ring buffer (150 lines) mirrored to `os.Logger(subsystem: "com.tristankreindler.Tratis", category: "app")`. Every line goes through `redact` (bearer tokens, `access_token`/`refresh_token`/`id_token`/`code`/`password` values, JWTs, emails). Request lines log method + path only (no query, headers or body).
+  - `Intents.swift`: `FavoriteDoorEntity`, `FavoriteDoorQuery: EntityStringQuery`, `UnlockDoorIntent`.
+    - The query reads `FavoritesStore` directly. `suggestedEntities`/`entities(matching:)` return available favorites only and match nickname or server name. `entities(for:)` still resolves stale ones so `perform` can throw a clear "no longer available" error.
+    - `DisplayRepresentation` shows the nickname as the title, the server name as subtitle, and the server name as a Siri synonym.
+    - `UnlockDoorIntent` conforms to **`LiveActivityIntent`** so the system runs `perform` in the **app process** even when the Control triggers it. The Keychain is therefore *not* shared with the extension (no keychain access group). Only favorites cross the process boundary, via the App Group.
+- **`Tratis/`** (app only):
+  - `TratisApp.swift`: root (`signedIn` is read synchronously from Keychain, so there is no launch spinner), reloads on every `scenePhase == .active`, `TratisShortcuts: AppShortcutsProvider` ("Open/Unlock \(door) in Tratis"), `SignInView`.
+  - `AppModel.swift`: `@Observable` state. `favorites` is loaded synchronously in `init` (frame-1 render with no network). `didSet` saves and calls `TratisShortcuts.updateAppShortcutParameters()`. `loadDoors` reconciles favorites after each successful refresh. `propertyID` stays in standard `UserDefaults`. The old `pinned` key is no longer read.
+  - `DoorsView.swift`:
+    - `FavoritesView`: a 2-column tile grid. Tap unlocks. Long-press opens a context menu (Rename for Siri / Move Up / Move Down / Remove), and hold-and-drag reorders via `.draggable` + `.dropDestination`.
+    - Also in this file: `DoorTile`, `AllDoorsView` sheet (search; star + open buttons per row), and `AccountView` (sync status line + Diagnostics). `DiagnosticsView` offers Copy Logs + `ShareLink`.
+- **`TratisControls/`** (WidgetKit extension, bundle `com.tristankreindler.Tratis.Controls`): `UnlockDoorControl`, an `AppIntentControlConfiguration` with `ChooseDoorIntent` that runs `UnlockDoorIntent` from Control Center, the Lock Screen or the Action Button.
+- `TratisTests/TratisTests.swift`: Swift Testing. Uses the real Keychain with a unique `account` per test, `FavoritesStore(suite: "test-<UUID>")` per test, and a `Server` actor that stubs `HTTP`.
+
+### Signing / entitlements
+
+- Both `Tratis` and `TratisControls` have `com.apple.security.application-groups = [group.com.tristankreindler.Tratis]` (`Tratis/Tratis.entitlements`, `TratisControls/TratisControls.entitlements`).
+- With automatic signing and `REGISTER_APP_GROUPS=YES`, Xcode registers the group on first device build. If device signing complains, add the App Group in the developer portal for both App IDs.
+- No keychain access group is needed (see `LiveActivityIntent` above).
 
 ## Xcode Quirks Hit So Far
 
@@ -116,3 +133,9 @@ Five app files, one test file. Keep it that way unless a file clearly earns its 
 - Unit test target template id: `com.apple.dt.unit.cocoaTouchUnitTestBundle` with option `testingSystem: "Swift Testing"`. It creates its own **`TratisTests` scheme**. Switch to it to run tests (`XcodeSwitchScheme`), then switch back to `Tratis`. The `Tratis` scheme's test plan is empty.
 - Hosted tests need `TEST_HOST=$(BUILT_PRODUCTS_DIR)/Tratis.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Tratis` and `BUNDLE_LOADER=$(TEST_HOST)` on `TratisTests`, **and `ENABLE_DEBUG_DYLIB=NO` on `Tratis`**. Otherwise Debug code lives in `Tratis.debug.dylib` and the test bundle fails to link with "Undefined symbol".
 - The app target uses `SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor`. Mark non-UI types/globals `nonisolated` (e.g. `liveHTTP`) or you get "main actor-isolated … from a nonisolated context" warnings.
+- `XcodeNewTarget` with the Widget Extension template (`com.apple.dt.unit.widgetExtension.iOS`) appends `Extension` to the target name, uses `<host>.<productName>` as the bundle id, and sets the deployment target to the newest SDK. `TratisControls` was renamed by hand in `project.xcproj` (Xcode reloads it live), plus bundle id `com.tristankreindler.Tratis.Controls` and iOS 26.0.
+- Sharing files between targets: a folder entry with two memberships, `{ "kind": "folder", "path": "Shared", "target-membership": [ "Tratis", "TratisControls" ] }`.
+- `UserDefaults` is not `Sendable`. `FavoritesStore` holds the suite *name* and opens `UserDefaults(suiteName:)` on use.
+- In a `nonisolated struct`, `@Parameter` warns ("'nonisolated' cannot be applied to mutable stored properties"). Leave `AppIntent` structs without `nonisolated`.
+- The TratisTests tests now run from the **`Tratis` scheme's `Tratis` test plan** (`RunAllTests`). A separate `TratisTests` scheme no longer appears in `XcodeListSchemes`.
+- `RenderPreview` requires `ENABLE_DEBUG_DYLIB=YES`, which breaks test linking. Flip it temporarily and set it back to `NO`. The preview thunk also times out (30 s) if a `body` type-checks slowly. Measure with `OTHER_SWIFT_FLAGS='-Xfrontend -warn-long-function-bodies=150'` and split the body.

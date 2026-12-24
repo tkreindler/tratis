@@ -3,7 +3,19 @@ import Security
 
 /// Sends a request. Swappable so tests can stub the network.
 typealias HTTP = @Sendable (URLRequest) async throws -> (Data, URLResponse)
-nonisolated let liveHTTP: HTTP = { try await URLSession.shared.data(for: $0) }
+
+/// URLSession, with every call's method, path, status and latency in `Diagnostics`.
+nonisolated let liveHTTP: HTTP = { request in
+    let start = ContinuousClock.now
+    do {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        Diagnostics.shared.log(request, "\((response as? HTTPURLResponse)?.statusCode ?? 0)", since: start)
+        return (data, response)
+    } catch {
+        Diagnostics.shared.log(request, error.localizedDescription, since: start)
+        throw error
+    }
+}
 
 nonisolated enum OAuth {
     static let callbackScheme = "com.stratisiot.mobile.auth"
@@ -88,6 +100,9 @@ nonisolated struct Keychain: Sendable {
 /// Owns the tokens. Refresh tokens rotate on every use, so concurrent callers all join one
 /// in-flight refresh `Task`, and the rotated token is in the Keychain before anyone gets the new access token.
 actor AuthManager {
+    /// One per process: the app and its intents must never race on a rotating refresh token.
+    static let shared = AuthManager()
+
     private let keychain: Keychain
     private let http: HTTP
     private let now: @Sendable () -> Date
@@ -143,6 +158,7 @@ actor AuthManager {
                 tokens = new
                 return new
             } catch let error as AuthError where error.signedOut {
+                Diagnostics.shared.log("Refresh rejected, signing out: \(error.message)")
                 signOut()
                 throw error
             }

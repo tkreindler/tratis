@@ -1,22 +1,33 @@
+import AppIntents
 import AuthenticationServices
 import SwiftUI
 
 @main
 struct TratisApp: App {
     @State private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             Group {
-                switch model.signedIn {
-                case nil: ProgressView()
-                case false?: SignInView()
-                case true?: DoorsView()
-                }
+                if model.signedIn { FavoritesView() } else { SignInView() }
             }
             .environment(model)
-            .task { await model.start() }
+            // Cached favorites are already on screen; the server list refreshes behind them.
+            .onChange(of: scenePhase, initial: true) {
+                if scenePhase == .active { Task { await model.reload() } }
+            }
         }
+    }
+}
+
+nonisolated struct TratisShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: UnlockDoorIntent(), phrases: [
+            "Open \(\.$door) in \(.applicationName)",
+            "Unlock \(\.$door) in \(.applicationName)",
+            "Unlock a door in \(.applicationName)",
+        ], shortTitle: "Unlock Door", systemImageName: "door.left.hand.open")
     }
 }
 

@@ -1,0 +1,78 @@
+import AppIntents
+
+/// Siri, Shortcuts, the Action Button and Control Center see favorites only, never the full door list.
+nonisolated struct FavoriteDoorEntity: AppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Door"
+    static let defaultQuery = FavoriteDoorQuery()
+
+    var id: String
+    var name: String
+    var nickname: String?
+
+    init(_ favorite: Favorite) { (id, name, nickname) = (favorite.id, favorite.name, favorite.nickname) }
+
+    var title: String { nickname ?? name }
+    var symbol: String { doorSymbol("\(name) \(nickname ?? "")") }
+
+    /// The nickname leads; the server name stays a subtitle and a Siri synonym.
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)", subtitle: nickname.map { _ in "\(name)" },
+                              image: .init(systemName: symbol), synonyms: nickname == nil ? [] : ["\(name)"])
+    }
+}
+
+nonisolated struct FavoriteDoorQuery: EntityStringQuery {
+    var store = FavoritesStore()
+
+    /// Stale favorites still resolve, so `UnlockDoorIntent` can explain instead of failing silently.
+    func entities(for identifiers: [String]) async throws -> [FavoriteDoorEntity] {
+        store.load().filter { identifiers.contains($0.id) }.map(FavoriteDoorEntity.init)
+    }
+
+    func entities(matching text: String) async throws -> [FavoriteDoorEntity] {
+        try await suggestedEntities().filter { door in
+            [door.name, door.nickname].contains { $0?.localizedCaseInsensitiveContains(text) == true }
+        }
+    }
+
+    func suggestedEntities() async throws -> [FavoriteDoorEntity] {
+        store.load().filter(\.isAvailableOnServer).map(FavoriteDoorEntity.init)
+    }
+}
+
+/// `LiveActivityIntent` makes the system run `perform` in the app's process even when a Control
+/// triggers it, so the app's single `AuthManager` owns the rotating refresh token.
+struct UnlockDoorIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Unlock Door"
+    static let description = IntentDescription("Opens one of your favorite doors.")
+
+    @Parameter(title: "Door") var door: FavoriteDoorEntity
+
+    init() {}
+    init(door: FavoriteDoorEntity?) { if let door { self.door = door } }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let favorite = FavoritesStore().load().first(where: { $0.id == door.id }) else {
+            throw APIError.failed("That door is no longer a favorite.")
+        }
+        guard favorite.isAvailableOnServer else {
+            throw APIError.failed("\(favorite.title) is no longer available. Open Tratis to remove it.")
+        }
+        do {
+            try await StratisAPI(auth: .shared).unlock(accessPointID: favorite.accessPointID, propertyID: favorite.propertyID)
+            Diagnostics.shared.log("Intent unlocked \(favorite.name)")
+        } catch {
+            Diagnostics.shared.log("Intent unlock \(favorite.name) failed: \(error.localizedDescription)")
+            throw error
+        }
+        return .result(dialog: "\(favorite.title) unlocked.")
+    }
+}
+
+nonisolated extension APIError: CustomLocalizedStringResourceConvertible {
+    var localizedStringResource: LocalizedStringResource { "\(errorDescription ?? "")" }
+}
+
+nonisolated extension AuthError: CustomLocalizedStringResourceConvertible {
+    var localizedStringResource: LocalizedStringResource { "\(message)" }
+}

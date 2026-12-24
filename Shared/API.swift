@@ -121,8 +121,8 @@ nonisolated struct StratisAPI: Sendable {
         try await decode(send(Self.bc + "access2/lock/getuserlocks", body: Self.bcFields.merging(["property_id": propertyID]) { $1 }))
     }
 
-    func unlock(_ door: Door, propertyID: String) async throws {
-        let body = Self.bcFields.merging(["property_id": propertyID, "brivo_access_point_id": door.accessPointID ?? 0]) { $1 }
+    func unlock(accessPointID: Int, propertyID: String) async throws {
+        let body = Self.bcFields.merging(["property_id": propertyID, "brivo_access_point_id": accessPointID]) { $1 }
         let _: [Door] = try await decode(send(Self.bc + "partners/brivo/unlock", body: body))
     }
 

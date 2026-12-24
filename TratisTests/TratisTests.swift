@@ -222,3 +222,119 @@ final class TestClock: @unchecked Sendable { var now = t0 }
         #expect(body?["brivo_access_point_id"] as? Int == 93082845)
     }
 }
+
+// MARK: Favorites, Diagnostics, App Intents
+
+func testStore() -> FavoritesStore { FavoritesStore(suite: "test-\(UUID())") }
+
+let garage = Favorite(id: "1", accessPointID: 101, propertyID: "42", name: "B3 - G1 Garage Gate", nickname: "Garage Door")
+let lobby = Favorite(id: "2", accessPointID: 102, propertyID: "42", name: "Main Lobby")
+let gym = Favorite(id: "3", accessPointID: 103, propertyID: "42", name: "Gym", isAvailableOnServer: false)
+
+@MainActor @Suite struct FavoritesTests {
+    @Test func roundTripAndInstantLoad() {
+        let store = testStore()
+        #expect(store.load().isEmpty)
+        store.save([garage, lobby])
+        #expect(store.load() == [garage, lobby])
+        // A fresh model has them synchronously, before any network call.
+        let model = AppModel(store: store)
+        #expect(model.favorites == [garage, lobby])
+        #expect(model.doors.isEmpty && model.syncedAt == nil)
+    }
+
+    @Test func editsPersist() {
+        let store = testStore()
+        let model = AppModel(store: store)
+        model.favorites = [garage, lobby, gym]
+        model.rename(lobby, to: "  Front Door ")
+        model.rename(garage, to: "")
+        model.move("3", to: model.favorites[0])
+        #expect(store.load().map(\.title) == ["Gym", "B3 - G1 Garage Gate", "Front Door"])
+        model.move("3", to: model.favorites[2])
+        #expect(store.load().map(\.id) == ["1", "2", "3"])
+    }
+
+    @Test func staleDetectionAndRemoval() {
+        let other = Favorite(id: "9", accessPointID: 999, propertyID: "7", name: "Elsewhere")
+        let online = [Door(id: "1", name: "Garage Gate (renamed)", accessPointID: 101),
+                      Door(id: "3", name: "Gym", accessPointID: 103)]
+        let reconciled = [garage, lobby, gym, other].reconciled(with: online, propertyID: "42")
+        #expect(reconciled.map(\.isAvailableOnServer) == [true, false, true, true])
+        #expect(reconciled[0].name == "Garage Gate (renamed)" && reconciled[0].title == "Garage Door")
+        #expect(reconciled[1].name == "Main Lobby")
+        #expect(reconciled[3] == other) // another property's favorite is untouched
+
+        let store = testStore()
+        let model = AppModel(store: store)
+        model.favorites = reconciled
+        model.remove(reconciled[1])
+        #expect(AppModel(store: store).favorites.map(\.id) == ["1", "3", "9"])
+    }
+
+    @Test func symbols() {
+        #expect(garage.symbol() == "door.garage.closed" && garage.symbol(open: true) == "door.garage.open")
+        #expect(doorSymbol("East Elevator") == "arrow.up.arrow.down.square")
+        #expect(doorSymbol("Trash Room") == "trash")
+        #expect(doorSymbol("Main Lobby") == "building.2")
+        #expect(doorSymbol("Roof Door") == "door.left.hand.closed")
+        #expect(doorSymbol("Unit 3234") == "lock")
+    }
+}
+
+@Suite struct IntentTests {
+    @Test func queryOnlySeesAvailableFavorites() async throws {
+        let store = testStore()
+        store.save([garage, lobby, gym])
+        let query = FavoriteDoorQuery(store: store)
+
+        #expect(try await query.suggestedEntities().map(\.id) == ["1", "2"])
+        #expect(try await query.entities(matching: "garage door").map(\.id) == ["1"]) // nickname
+        #expect(try await query.entities(matching: "g1 garage").map(\.id) == ["1"])   // server name
+        #expect(try await query.entities(matching: "lobby").map(\.id) == ["2"])
+        #expect(try await query.entities(matching: "gym").isEmpty)                    // stale
+        #expect(try await query.entities(matching: "pool").isEmpty)                   // never favorited
+        // Saved shortcuts still resolve a stale favorite so the intent can explain why it won't open.
+        #expect(try await query.entities(for: ["3", "404"]).map(\.id) == ["3"])
+    }
+
+    @Test func entityDisplay() {
+        let entity = FavoriteDoorEntity(garage)
+        #expect(entity.title == "Garage Door" && entity.symbol == "door.garage.closed")
+        #expect(FavoriteDoorEntity(lobby).title == "Main Lobby")
+    }
+}
+
+@Suite struct DiagnosticsTests {
+    @Test func ringBufferKeepsNewest() {
+        let log = Diagnostics(capacity: 3)
+        for i in 1...5 { log.log("event \(i)") }
+        #expect(log.entries.count == 3)
+        #expect(log.entries.map { $0.split(separator: " ", maxSplits: 1).last! } == ["event 3", "event 4", "event 5"])
+        #expect(log.report.hasPrefix("Tratis ") && log.report.contains("· iOS "))
+    }
+
+    @Test func redactsSecrets() {
+        let jwt = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
+        let raw = #"Authorization: Bearer A1-secret refresh_token=R1-secret&code=C-secret "#
+            + #"{"access_token":"A2-secret","id_token":"\#(jwt)"} jwt \#(jwt) user ada@example.com"#
+        let clean = Diagnostics.redact(raw)
+        for secret in ["A1-secret", "R1-secret", "C-secret", "A2-secret", jwt, "ada@example.com"] {
+            #expect(!clean.contains(secret), "\(secret) leaked: \(clean)")
+        }
+        #expect(clean.contains("Bearer •••") && clean.contains("refresh_token=•••"))
+
+        let log = Diagnostics(capacity: 5)
+        log.log("401 for Bearer XYZ")
+        #expect(log.entries.last?.hasSuffix("401 for Bearer •••") == true)
+    }
+
+    @Test func requestLine() {
+        let log = Diagnostics(capacity: 5)
+        let request = StratisAPI.request("https://api.prod.stratisiot.net/v2/properties?page_token=1", body: nil, token: "SECRET")
+        log.log(request, "200", since: .now)
+        let line = try! #require(log.entries.last)
+        #expect(line.contains("GET /v2/properties → 200 · ") && line.hasSuffix(" ms"))
+        #expect(!line.contains("SECRET") && !line.contains("page_token"))
+    }
+}

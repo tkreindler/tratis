@@ -12,13 +12,36 @@
   },
   "files": [
     { "kind": "folder", "path": "Tratis", "target-membership": [ "Tratis" ] },
+    { "kind": "folder", "path": "Shared", "target-membership": [ "Tratis", "TratisControls" ] },
     { "kind": "folder", "path": "TratisTests", "target-membership": [ "TratisTests" ] },
     {
+      "kind": "folder",
+      "path": "TratisControls",
+      "target-membership": [
+        "TratisControls",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "TratisControls",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Frameworks",
+      "children": [
+        { "path": "<SDK>/System/Library/Frameworks/WidgetKit.framework", "target-membership": [ "TratisControls/frameworks" ] },
+        { "path": "<SDK>/System/Library/Frameworks/SwiftUI.framework", "target-membership": [ "TratisControls/frameworks" ] },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/Tratis.app", "id": "304DC4CB30DD237B006A7C7F", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/TratisTests.xctest", "id": "307DC40B30DD25C400406BF7", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/TratisControls.appex", "id": "307DC43530DD311F00406BF7", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Tratis/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
       ],
     },
   ],
@@ -28,14 +51,23 @@
       "id": "304DC4CA30DD237B006A7C7F",
       "product": "Products/Tratis.app",
       "product-type": "application",
+      "dependencies": [
+        "TratisControls",
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
       ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS": "Tratis/Tratis.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_APP_SANDBOX": "YES",
@@ -100,6 +132,44 @@
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2",
         "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Tratis.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Tratis",
+        "VALIDATE_PRODUCT[config=Release]": "YES",
+      },
+    }, {
+      "name": "TratisControls",
+      "id": "307DC43430DD311F00406BF7",
+      "product": "Products/TratisControls.appex",
+      "product-type": "app-extension",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "TratisControls/TratisControls.entitlements",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "1",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "TratisControls/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Tratis",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "IPHONEOS_DEPLOYMENT_TARGET": "26.0",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+          "@executable_path/../../Frameworks",
+        ],
+        "MARKETING_VERSION": "1.0",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.tristankreindler.Tratis.Controls",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "REGISTER_APP_GROUPS": "YES",
+        "SDKROOT": "iphoneos",
+        "SKIP_INSTALL": "YES",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
+        "SWIFT_VERSION": "5.0",
+        "TARGETED_DEVICE_FAMILY": "1,2",
         "VALIDATE_PRODUCT[config=Release]": "YES",
       },
     },
