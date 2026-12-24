@@ -39,6 +39,7 @@ struct SignInView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.webAuthenticationSession) private var webAuth
     @State private var busy = false
+    @State private var showDiagnostics = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -58,19 +59,23 @@ struct SignInView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(busy)
+            // Logs must be reachable when sign-in itself is what fails.
+            Button("Diagnostics") { showDiagnostics = true }.font(.footnote).foregroundStyle(.secondary)
         }
         .padding(28)
+        .sheet(isPresented: $showDiagnostics) { NavigationStack { DiagnosticsView() } }
     }
 
     private func signIn() async {
         busy = true
         defer { busy = false }
         do {
+            let pkce = PKCE()
             // `.shared` = prefersEphemeralWebBrowserSession false, so Password/SMS AutoFill work.
             let callback = try await webAuth.authenticate(
-                using: OAuth.authorizeURL, callback: .customScheme(OAuth.callbackScheme),
+                using: OAuth.authorizeURL(challenge: pkce.challenge), callback: .customScheme(OAuth.callbackScheme),
                 preferredBrowserSession: .shared, additionalHeaderFields: [:])
-            await model.signIn(code: try OAuth.code(from: callback))
+            await model.signIn(code: try OAuth.code(from: callback), verifier: pkce.verifier)
         } catch ASWebAuthenticationSessionError.canceledLogin {
         } catch {
             model.error = error.localizedDescription

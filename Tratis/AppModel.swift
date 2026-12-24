@@ -37,9 +37,9 @@ final class AppModel {
 
     var property: Property? { properties.first { $0.id == propertyID } }
 
-    func signIn(code: String) async {
+    func signIn(code: String, verifier: String) async {
         do {
-            try await auth.signIn(code: code)
+            try await auth.signIn(code: code, verifier: verifier)
             Diagnostics.shared.log("Signed in")
             signedIn = true
             await reload()

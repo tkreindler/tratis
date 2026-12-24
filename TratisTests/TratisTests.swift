@@ -40,9 +40,20 @@ func keychain(_ tokens: Tokens?) throws -> Keychain {
 let expired = Tokens(access: "A1", refresh: "R1", expiresAt: t0 - 5)
 
 @Suite struct OAuthTests {
+    @Test func pkce() {
+        // RFC 7636 Appendix B.
+        #expect(PKCE(verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").challenge
+            == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        let a = PKCE(), b = PKCE()
+        #expect(a.verifier.count == 43 && a.challenge.count == 43 && a.verifier != b.verifier)
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        #expect(a.verifier.unicodeScalars.allSatisfy(unreserved.contains))
+        #expect(a.challenge.unicodeScalars.allSatisfy(unreserved.contains))
+    }
+
     @Test func authorizeURL() {
-        #expect(OAuth.authorizeURL.absoluteString == "https://auth.stratisiot.com/oauth/authorize?response_type=code"
-            + "&client_id=stratis-mobile-app&redirect_uri=com.stratisiot.mobile.auth%3A%2F%2Fapp"
+        #expect(OAuth.authorizeURL(challenge: "CH").absoluteString == "https://auth.stratisiot.com/oauth/authorize?response_type=code"
+            + "&code_challenge=CH&code_challenge_method=S256&client_id=stratis-mobile-app&redirect_uri=com.stratisiot.mobile.auth%3A%2F%2Fapp"
             + "&scope=openid%20profile%20email&brand=stratis&theme=system&r=true")
     }
 
@@ -55,6 +66,19 @@ let expired = Tokens(access: "A1", refresh: "R1", expiresAt: t0 - 5)
                                    "redirect_uri": "com.stratisiot.mobile.auth://app", "scope": "openid profile email",
                                    "brand": "stratis", "theme": "system", "r": "true"])
         #expect(String(decoding: exchange.httpBody!, as: UTF8.self).contains("code=C%2B%2F%3D"))
+    }
+
+    @Test func codeExchangeSendsVerifierAndRefreshDoesNot() async throws {
+        let server = Server { _ in (200, tokenJSON("A2", "R2")) }
+        let auth = AuthManager(keychain: try keychain(nil), http: server.http, now: { t0 })
+        try await auth.signIn(code: "C", verifier: "V")
+        let exchange = form(await server.requests[0])
+        #expect(exchange["grant_type"] == "authorization_code" && exchange["code"] == "C" && exchange["code_verifier"] == "V")
+
+        let refreshing = AuthManager(keychain: try keychain(expired), http: server.http, now: { t0 })
+        _ = try await refreshing.accessToken()
+        let refresh = form(await server.requests[1])
+        #expect(refresh["grant_type"] == "refresh_token" && refresh["code_verifier"] == nil)
     }
 
     @Test func callbackCode() throws {
