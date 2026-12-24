@@ -114,6 +114,7 @@ struct DoorTile: View {
                     .background(state == .idle ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(tint.gradient), in: .circle)
                 Spacer()
                 if !favorite.isAvailableOnServer { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                else if favorite.serialNumber != nil { BluetoothBadge() }
             }
             Spacer(minLength: 16)
             Text(favorite.title).font(.headline).lineLimit(2, reservesSpace: true)
@@ -136,6 +137,13 @@ struct DoorTile: View {
         .contentShape(.rect(cornerRadius: 24))
         .animation(.snappy, value: state)
         .unlockFeedback(state)
+    }
+}
+
+/// Marks doors that open over Bluetooth, so the phone must be nearby.
+struct BluetoothBadge: View {
+    var body: some View {
+        Image(systemName: "wave.3.right").font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Bluetooth")
     }
 }
 
@@ -196,13 +204,13 @@ struct AllDoorsView: View {
                 Section {
                     ForEach(matches, content: DoorRow.init)
                 } footer: {
-                    if query.isEmpty, model.bluetoothOnly > 0 { Text("\(model.bluetoothOnly) Bluetooth-only doors hidden.") }
+                    if query.isEmpty, model.unsupported > 0 { Text("\(model.unsupported) unsupported doors hidden.") }
                 }
             }
             .overlay {
                 if model.doors.isEmpty {
                     if model.loading { ProgressView() } else {
-                        ContentUnavailableView("No Online Doors", systemImage: "door.left.hand.closed",
+                        ContentUnavailableView("No Doors", systemImage: "door.left.hand.closed",
                                                description: model.error.map(Text.init))
                     }
                 } else if matches.isEmpty {
@@ -229,7 +237,10 @@ struct DoorRow: View {
         HStack(spacing: 12) {
             Image(systemName: doorSymbol(door.name)).foregroundStyle(.secondary).frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(door.name)
+                HStack(spacing: 6) {
+                    Text(door.name)
+                    if door.isBLE { BluetoothBadge() }
+                }
                 if case .failed(let message) = state { Text(message).font(.caption).foregroundStyle(.red) }
             }
             Spacer()

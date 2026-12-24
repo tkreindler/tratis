@@ -61,7 +61,7 @@ struct UnlockDoorIntent: AppIntent {
             throw APIError.failed("\(favorite.title) is no longer available. Open Tratis to remove it.")
         }
         do {
-            try await StratisAPI(auth: .shared).unlock(accessPointID: favorite.accessPointID, propertyID: favorite.propertyID)
+            try await favorite.unlock()
             Diagnostics.shared.log("Intent unlocked \(favorite.name)")
         } catch {
             Diagnostics.shared.log("Intent unlock \(favorite.name) failed: \(error.localizedDescription)")

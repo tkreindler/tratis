@@ -103,23 +103,28 @@ nonisolated struct Keychain: Sendable {
     }
     private var query: [String: Any] { anyGroup.merging([kSecAttrAccessGroup as String: Self.group]) { $1 } }
 
-    func load() -> Tokens? {
-        if let tokens = read(query) { return tokens }
+    /// The Brivo BLE credential, beside these tokens and cleared with them.
+    var brivo: Keychain { Keychain(account: "\(account).brivo-ble") }
+
+    func load() -> Tokens? { load(Tokens.self) }
+
+    func load<T: Codable>(_: T.Type) -> T? {
+        if let value: T = read(query) { return value }
         // An item saved before the shared group existed: copy it in so existing sessions survive.
-        guard let legacy = read(anyGroup) else { return nil }
+        guard let legacy: T = read(anyGroup) else { return nil }
         try? save(legacy)
         return legacy
     }
 
-    private func read(_ query: [String: Any]) -> Tokens? {
+    private func read<T: Decodable>(_ query: [String: Any]) -> T? {
         var result: CFTypeRef?
         let q = query.merging([kSecReturnData as String: true]) { $1 }
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(Tokens.self, from: data)
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    func save(_ tokens: Tokens) throws {
-        let data: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(tokens),
+    func save(_ value: some Encodable) throws {
+        let data: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(value),
                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var status = SecItemUpdate(query as CFDictionary, data as CFDictionary)
         if status == errSecItemNotFound { status = SecItemAdd(query.merging(data) { $1 } as CFDictionary, nil) }
@@ -180,6 +185,14 @@ actor AuthManager {
         refreshTask = nil
         tokens = nil
         keychain.clear()
+        keychain.brivo.clear()
+    }
+
+    /// Read fresh each time: the other process may have synced doors since.
+    func brivoCredential() -> BrivoBLECredential? { keychain.brivo.load(BrivoBLECredential.self) }
+
+    func save(_ credential: BrivoBLECredential) throws {
+        if brivoCredential() != credential { try keychain.brivo.save(credential) }
     }
 
     /// A token valid for at least another 60 s.
