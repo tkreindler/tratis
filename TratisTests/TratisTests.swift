@@ -1,3 +1,4 @@
+import CoreBluetooth
 import Foundation
 import Testing
 @testable import Tratis
@@ -372,6 +373,7 @@ let gym = Favorite(id: "3", accessPointID: 103, propertyID: "42", name: "Gym", i
             #expect(!clean.contains(secret), "\(secret) leaked: \(clean)")
         }
         #expect(clean.contains("Bearer •••") && clean.contains("refresh_token=•••"))
+        #expect(Diagnostics.redact(#"{"brivo_ble_credential":"B-secret"}"#) == #"{"brivo_ble_credential":"•••"}"#)
 
         let log = Diagnostics(capacity: 5)
         log.log("401 for Bearer XYZ")
@@ -385,5 +387,136 @@ let gym = Favorite(id: "3", accessPointID: 103, propertyID: "42", name: "Gym", i
         let line = try! #require(log.entries.last)
         #expect(line.contains("GET /v2/properties → 200 · ") && line.hasSuffix(" ms"))
         #expect(!line.contains("SECRET") && !line.contains("page_token"))
+    }
+}
+
+// MARK: Brivo BLE (synthetic vectors, checked with Python's hashlib.shake_128 and the SDK algorithm)
+
+func hex(_ bytes: [UInt8]) -> String { bytes.map { String(format: "%02X", $0) }.joined() }
+
+let syntheticBrivo = BrivoBLECredential(credential: "SYNTHETIC-test-credential-0123456789", userID: 1_234_567)
+
+func utc(_ text: String) -> Date { try! Date(text, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)) }
+
+@Suite struct BrivoBLETests {
+    @Test func shake128Vectors() {
+        // FIPS 202 / NIST CAVP.
+        #expect(hex(shake128([], count: 32)) == "7F9C2BA4E88F827D616045507605853ED73B8093F6EFBC88EB1A6EACFA66EF26")
+        #expect(hex(shake128(Array("abc".utf8), count: 32)) == "5881092DD818BF5CF8A3DDB793FBCBA74097D5C526A6D35F97B83351940F2CC8")
+        // Padding at a block edge (167 bytes → a lone 0x9F pad), multiple blocks in and out.
+        #expect(hex(shake128(Array(repeating: 0x61, count: 167), count: 16)) == "4F5C6C53AE8190A8FF8A55B2125D2870")
+        #expect(hex(shake128(Array(0...255) + Array(0...255), count: 32))
+            == "8890ED204D2289E172E9AE68481823770820908060A4DF3351A3F184EBB6DD0F")
+        let long = shake128(Array(repeating: 0x61, count: 168), count: 200) // squeezes past one block
+        #expect(hex(Array(long[160..<176])) == "54F9304F2975AD76D54202AE6E4DA8A4")
+        #expect(hex(Array(long.suffix(8))) == "5DDD718E1B24FCD3")
+    }
+
+    @Test func crc16() {
+        #expect(BrivoBLE.crc16([], isCredential: true) == [0x63, 0x63])
+        #expect(BrivoBLE.crc16([0x63, 0x63], isCredential: true) == [0x00, 0x00])    // c == 0
+        #expect(BrivoBLE.crc16([0x63, 0x63], isCredential: false) == [0x00, 0x00])
+        #expect(BrivoBLE.crc16([0x00, 0xFE], isCredential: true) == [0x00, 0x51])    // c == 0x51: never reversed
+        #expect(BrivoBLE.crc16([0x00, 0xFE], isCredential: false) == [0x00, 0x51])
+        #expect(BrivoBLE.crc16([0x01, 0x02, 0x03], isCredential: true) == [0xFE, 0xE3]) // c == 0xFEE3
+        #expect(BrivoBLE.crc16([0x01, 0x02, 0x03], isCredential: false) == [0xE3, 0xFE])
+    }
+
+    @Test func thirtySecondWindows() {
+        let at = { BrivoBLE.payload(credential: "C", accessPointID: 7, date: utc($0)) }
+        #expect(at("2026-01-02T03:04:00.000Z") == "2026-01-02T03:04:00Z:C:7")
+        #expect(at("2026-01-02T03:04:29.999Z") == "2026-01-02T03:04:00Z:C:7")
+        #expect(at("2026-01-02T03:04:30.000Z") == "2026-01-02T03:04:30Z:C:7")
+        #expect(at("2026-01-02T03:04:59.999Z") == "2026-01-02T03:04:30Z:C:7")
+        #expect(at("2026-12-31T23:59:59.500Z") == "2026-12-31T23:59:30Z:C:7")
+    }
+
+    @Test func command() {
+        let early = "00F11F7B1DD001000012D6870074CBB17F8BEE077587EAB9AEE6870A9043459518C42AC1"
+        let late = "00F11F7B1DD001000012D6870074CBB178D331236E900CE5AA8014D583600C398A675A4E"
+        for (time, expected) in [("03:04:00.000", early), ("03:04:29.999", early), ("03:04:30.000", late), ("03:04:59.999", late)] {
+            let command = BrivoBLE.command(credential: syntheticBrivo, accessPointID: 7_654_321, date: utc("2026-01-02T\(time)Z"))
+            #expect(command.count == 36)
+            #expect(hex(command) == expected, "at \(time)")
+        }
+        #expect(BrivoBLE.endOfTransmission == [0x00, 0xFE, 0x00, 0x0C, 0x43])
+    }
+
+    @Test func advertisementMatching() {
+        let serial: [UInt8] = [0x0A, 0x1B, 0x2C, 0x3D, 0x4E, 0x5F, 0x60, 0x71]
+        let other = CBUUID(string: "FEAA")
+        #expect(BrivoBLE.matches([CBAdvertisementDataServiceDataKey: [BrivoBLE.service: Data(serial)]], serial: "0a1b2c3d4e5f6071"))
+        #expect(BrivoBLE.matches([CBAdvertisementDataLocalNameKey: "BRVO", CBAdvertisementDataServiceDataKey: [other: Data(serial)]],
+                                 serial: "0A1B2C3D4E5F6071"))
+        #expect(!BrivoBLE.matches([CBAdvertisementDataServiceDataKey: [other: Data(serial)]], serial: "0A1B2C3D4E5F6071"))
+        #expect(!BrivoBLE.matches([CBAdvertisementDataServiceDataKey: [BrivoBLE.service: Data(serial.reversed())]],
+                                  serial: "0A1B2C3D4E5F6071"))
+        #expect(!BrivoBLE.matches([CBAdvertisementDataLocalNameKey: "BRVO"], serial: "0A1B2C3D4E5F6071"))
+    }
+
+    @Test func getUserLocksDecodesBLEDoorsAndStoresCredential() async throws {
+        let store = try keychain(Tokens(access: "A1", refresh: "R1", expiresAt: t0 + 3600))
+        let server = Server { _ in (200, """
+        {"status":0,"brivo_ble_credential":"\(syntheticBrivo.credential)","brivo_user_id":"1234567","locks":[
+          {"id":1,"name":"Lobby","unlock_technology":"Brivo (Online)","meta":{"access_point_id":101}},
+          {"id":2,"name":"Pool Gate","unlock_technology":"Brivo (BLE)",
+           "meta":{"access_point_id":"102","serial_number":"0A1B2C3D4E5F6071","bluetooth_reader_id":"9"}},
+          {"id":3,"name":"No Serial","unlock_technology":"Brivo (BLE)","meta":{"access_point_id":103}},
+          {"id":4,"name":"Unit","unlock_technology":"DormaKaba (BLE)","meta":{"serial_number":"FFFF"}}
+        ]}
+        """) }
+        let auth = AuthManager(keychain: store, http: server.http, now: { t0 })
+        let doors = try await StratisAPI(auth: auth, http: server.http).doors(propertyID: "42")
+
+        #expect(doors.map(\.isOnline) == [true, false, false, false])
+        #expect(doors.map(\.isBLE) == [false, true, false, false])
+        #expect(doors.filter(\.isUnlockable).map(\.id) == ["1", "2"])
+        #expect(doors[1] == Door(id: "2", name: "Pool Gate", accessPointID: 102, unlockTechnology: "Brivo (BLE)",
+                                 serialNumber: "0A1B2C3D4E5F6071"))
+        #expect(doors[0].bleSerial == nil && doors[1].bleSerial == "0A1B2C3D4E5F6071")
+
+        #expect(await auth.brivoCredential() == syntheticBrivo)
+        #expect(store.brivo.load(BrivoBLECredential.self) == syntheticBrivo)
+        // A second process sees it without a network call.
+        #expect(await AuthManager(keychain: store, http: Server { _ in (500, "") }.http).brivoCredential() == syntheticBrivo)
+
+        await auth.signOut()
+        #expect(await auth.brivoCredential() == nil)
+        #expect(store.brivo.load(BrivoBLECredential.self) == nil)
+    }
+
+    @Test func credentialNeedsBothFields() throws {
+        let decode = { (json: String) in try JSONDecoder().decode(Envelope<Door>.self, from: Data(json.utf8)).brivo }
+        #expect(try decode(#"{"brivo_ble_credential":"X","brivo_user_id":5,"locks":[]}"#) == BrivoBLECredential(credential: "X", userID: 5))
+        #expect(try decode(#"{"brivo_ble_credential":"X","locks":[]}"#) == nil)
+        #expect(try decode(#"{"brivo_user_id":5,"locks":[]}"#) == nil)
+        #expect(try decode(#"{"brivo_ble_credential":"","brivo_user_id":5}"#) == nil)
+    }
+
+    @Test func bleFavoriteWithoutCredentialAsksForRefresh() async throws {
+        let auth = AuthManager(keychain: try keychain(nil), http: Server { _ in (500, "") }.http)
+        let favorite = Favorite(id: "2", accessPointID: 102, propertyID: "42", name: "Pool Gate", serialNumber: "0A1B2C3D4E5F6071")
+        await #expect(throws: APIError.failed("Open Tratis and refresh doors to set up Bluetooth unlocking.")) {
+            try await favorite.unlock(auth: auth)
+        }
+    }
+
+    @Test func oldFavoritesDecodeAndReconcile() throws {
+        let saved = #"[{"id":"2","accessPointID":102,"propertyID":"42","name":"Pool","isAvailableOnServer":true}]"#
+        let store = testStore()
+        UserDefaults(suiteName: store.suite)!.set(Data(saved.utf8), forKey: "favorites")
+        let old = store.load()
+        #expect(old == [Favorite(id: "2", accessPointID: 102, propertyID: "42", name: "Pool")])
+        #expect(old[0].serialNumber == nil)
+
+        let doors = [Door(id: "2", name: "Pool Gate", accessPointID: 102, unlockTechnology: "Brivo (BLE)", serialNumber: "0A1B2C3D4E5F6071")]
+        let reconciled = old.reconciled(with: doors, propertyID: "42")
+        #expect(reconciled[0].serialNumber == "0A1B2C3D4E5F6071" && reconciled[0].name == "Pool Gate" && reconciled[0].isAvailableOnServer)
+        store.save(reconciled)
+        #expect(store.load() == reconciled)
+
+        // Switched back to online: the serial goes, so it unlocks over REST again.
+        let online = reconciled.reconciled(with: [Door(id: "2", name: "Pool Gate", accessPointID: 102)], propertyID: "42")
+        #expect(online[0].serialNumber == nil)
     }
 }

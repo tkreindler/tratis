@@ -31,23 +31,38 @@ nonisolated struct Door: Decodable, Hashable, Identifiable, Sendable {
     var name: String
     var accessPointID: Int?
     var unlockTechnology: String?
+    /// The reader's 8-byte id as 16 hex characters, which it also advertises over Bluetooth.
+    var serialNumber: String?
 
-    init(id: String, name: String, accessPointID: Int?, unlockTechnology: String? = "Brivo (Online)") {
-        self.id = id; self.name = name; self.accessPointID = accessPointID; self.unlockTechnology = unlockTechnology
+    init(id: String, name: String, accessPointID: Int?, unlockTechnology: String? = "Brivo (Online)", serialNumber: String? = nil) {
+        self.id = id; self.name = name; self.accessPointID = accessPointID
+        self.unlockTechnology = unlockTechnology; self.serialNumber = serialNumber
     }
 
     init(from decoder: Decoder) throws {
-        struct Meta: Decodable { var access_point_id: Flex? }
+        struct Meta: Decodable { var access_point_id: Flex?; var serial_number: String? }
         struct Raw: Decodable { var id: Flex; var name: String?; var unlock_technology: String?; var meta: Meta? }
         let raw = try Raw(from: decoder)
         id = raw.id.text
         name = raw.name ?? "Door \(raw.id.text)"
         accessPointID = raw.meta?.access_point_id.flatMap { Int($0.text) }
         unlockTechnology = raw.unlock_technology
+        serialNumber = raw.meta?.serial_number
     }
 
-    /// Only Brivo online doors with an access point can be opened over REST.
+    /// Brivo online doors open over REST.
     var isOnline: Bool { unlockTechnology == "Brivo (Online)" && accessPointID != nil }
+    /// Brivo BLE doors open over Bluetooth, found by their advertised serial number.
+    var isBLE: Bool { unlockTechnology == "Brivo (BLE)" && accessPointID != nil && serialNumber != nil }
+    var isUnlockable: Bool { isOnline || isBLE }
+    /// Set only for doors that must be opened over Bluetooth.
+    var bleSerial: String? { isBLE ? serialNumber : nil }
+}
+
+/// Signs Brivo BLE unlock commands. Comes with the door list; kept in the shared Keychain so intents work offline.
+nonisolated struct BrivoBLECredential: Codable, Equatable, Sendable {
+    var credential: String
+    var userID: Int
 }
 
 /// `{"status": 0, "message"|"error": "…", "properties"|"locks": […]}`
@@ -56,8 +71,9 @@ nonisolated struct Envelope<Item: Decodable>: Decodable {
     var message: String?
     var error: String?
     var items: [Item] = []
+    var brivo: BrivoBLECredential?
 
-    enum CodingKeys: String, CodingKey { case status, message, error, properties, locks }
+    enum CodingKeys: String, CodingKey { case status, message, error, properties, locks, brivo_ble_credential, brivo_user_id }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +82,10 @@ nonisolated struct Envelope<Item: Decodable>: Decodable {
         error = try? c.decodeIfPresent(String.self, forKey: .error)
         let key: CodingKeys = c.contains(.locks) ? .locks : .properties
         items = ((try? c.decodeIfPresent([Lossy<Item>].self, forKey: key)) ?? []).compactMap(\.value)
+        if let credential = try? c.decodeIfPresent(String.self, forKey: .brivo_ble_credential), !credential.isEmpty,
+           let userID = (try? c.decodeIfPresent(Flex.self, forKey: .brivo_user_id)).flatMap({ Int($0.text) }) {
+            brivo = BrivoBLECredential(credential: credential, userID: userID)
+        }
     }
 
     var failure: String? {
@@ -117,8 +137,12 @@ nonisolated struct StratisAPI: Sendable {
         try await decode(send(Self.api + "v2/properties?page_token=1"))
     }
 
+    /// Also stores the Brivo BLE credential that comes with the list.
     func doors(propertyID: String) async throws -> [Door] {
-        try await decode(send(Self.bc + "access2/lock/getuserlocks", body: Self.bcFields.merging(["property_id": propertyID]) { $1 }))
+        let envelope: Envelope<Door> = try await checked(send(Self.bc + "access2/lock/getuserlocks",
+                                                              body: Self.bcFields.merging(["property_id": propertyID]) { $1 }))
+        if let brivo = envelope.brivo { try await auth.save(brivo) }
+        return envelope.items
     }
 
     func unlock(accessPointID: Int, propertyID: String) async throws {
@@ -126,10 +150,12 @@ nonisolated struct StratisAPI: Sendable {
         let _: [Door] = try await decode(send(Self.bc + "partners/brivo/unlock", body: body))
     }
 
-    private func decode<T: Decodable>(_ data: Data) throws -> [T] {
+    private func decode<T: Decodable>(_ data: Data) throws -> [T] { try checked(data).items }
+
+    private func checked<T: Decodable>(_ data: Data) throws -> Envelope<T> {
         let envelope = try JSONDecoder().decode(Envelope<T>.self, from: data)
         if let failure = envelope.failure { throw APIError.failed(failure) }
-        return envelope.items
+        return envelope
     }
 
     static func request(_ url: String, body: [String: Any]?, token: String) -> URLRequest {

@@ -11,7 +11,8 @@ final class AppModel {
     var user: User?
     var properties: [Property] = []
     var doors: [Door] = []
-    var bluetoothOnly = 0
+    /// Doors Tratis can't open (e.g. DormaKaba), hidden from the list.
+    var unsupported = 0
     var states: [Door.ID: UnlockState] = [:]
     var loading = false
     var syncedAt: Date?
@@ -77,12 +78,12 @@ final class AppModel {
     private func loadDoors() async throws {
         guard let propertyID else { return doors = [] }
         let all = try await api.doors(propertyID: propertyID)
-        doors = all.filter(\.isOnline).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        bluetoothOnly = all.count - doors.count
+        doors = all.filter(\.isUnlockable).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        unsupported = all.count - doors.count
         let reconciled = favorites.reconciled(with: doors, propertyID: propertyID)
         if reconciled != favorites { favorites = reconciled }
         (error, syncedAt) = (nil, .now)
-        Diagnostics.shared.log("Synced \(doors.count) online doors, \(bluetoothOnly) BLE-only")
+        Diagnostics.shared.log("Synced \(doors.count) doors (\(doors.count(where: \.isBLE)) Bluetooth), \(unsupported) unsupported")
     }
 
     // MARK: Favorites
@@ -90,7 +91,7 @@ final class AppModel {
     func favorite(_ door: Door) -> Favorite? {
         guard let propertyID, let accessPointID = door.accessPointID else { return nil }
         return favorites.first { $0.id == door.id }
-            ?? Favorite(id: door.id, accessPointID: accessPointID, propertyID: propertyID, name: door.name)
+            ?? Favorite(id: door.id, accessPointID: accessPointID, propertyID: propertyID, name: door.name, serialNumber: door.bleSerial)
     }
 
     func isFavorite(_ door: Door) -> Bool { favorites.contains { $0.id == door.id } }
@@ -122,7 +123,7 @@ final class AppModel {
         guard states[door.id] != .unlocking else { return }
         states[door.id] = .unlocking
         do {
-            try await api.unlock(accessPointID: door.accessPointID, propertyID: door.propertyID)
+            try await door.unlock(auth: auth)
             states[door.id] = .unlocked
             Diagnostics.shared.log("Unlocked \(door.name)")
         } catch {
