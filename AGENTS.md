@@ -26,9 +26,10 @@ Operational notes, architecture details, API specs, and workflows for AI agents 
   - Registered via `t3_mcp_server_update` as `xcode` running `/Applications/Xcode.app/Contents/Developer/usr/bin/mcpbridge` with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
   - Keep `Tratis.xcodeproj` open in Xcode when using `mcpbridge` tools.
 - **Project:**
-  - Path: `Tratis.xcodeproj`
+  - Path: `Tratis.xcodeproj` (Xcode 27 JSON format: `project.xcproj`, deployment target iOS 26.0)
   - Bundle ID: `com.tristankreindler.Tratis`
-  - Physical target: User's iPhone 17 Pro Max (via developer cert when connected).
+  - Apple Developer Team ID: `8AS9FHGX4M` (`Tristan Kreindler`, Individual)
+  - Physical target: `Tristan’s iPhone` (`iPhone 17 Pro Max`, UDID `00008150-000E6CC21A44401C`, iOS 27.2.1 — registered and paired for Wi-Fi deployment via `xcrun devicectl`).
 - **Simulator Test Matrix (iOS 27.3):**
   - **UI changes — test across all three simulators:**
     1. `iPhone SE (3rd generation)` (`AB2A759E-9FDC-4866-8017-898CDF55E815`) — compact screen
