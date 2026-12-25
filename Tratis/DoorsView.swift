@@ -155,6 +155,7 @@ struct NearbyView: View {
     var body: some View {
         NavigationStack {
             ScrollView { list }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay { if model.nearbyDoors.isEmpty { empty } }
                 .modifier(DoorsChrome(showAllDoors: $showAllDoors))
                 .animation(.snappy, value: model.nearbyDoors.map(\.id))
