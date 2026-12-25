@@ -51,39 +51,38 @@ struct FavoritesView: View {
 
     var body: some View {
         NavigationStack {
-            grid
-                .overlay { if model.favorites.isEmpty { empty } }
-                .modifier(DoorsChrome(showAllDoors: $showAllDoors))
-                .alert("Rename", isPresented: Binding(present: $renaming), presenting: renaming) { favorite in
-                    TextField("Garage", text: $nickname)
-                    Button("Save") { model.rename(favorite, to: nickname) }
-                    Button("Cancel", role: .cancel) {}
-                } message: { _ in
-                    Text("Shown on the tile and used by Siri (e.g. \"Open Garage in Tratis\").")
-                }
-                .alert("Door Unavailable", isPresented: Binding(present: $unavailable), presenting: unavailable) { favorite in
-                    Button("Keep", role: .cancel) {}
-                    Button("Remove Favorite", role: .destructive) { withAnimation { model.remove(favorite) } }
-                } message: { favorite in
-                    Text("\(favorite.title) is no longer available on the server.")
-                }
+            ScrollView {
+                if model.favorites.isEmpty { empty.containerRelativeFrame([.horizontal, .vertical]) } else { grid }
+            }
+            .modifier(DoorsChrome(showAllDoors: $showAllDoors))
+            .alert("Rename", isPresented: Binding(present: $renaming), presenting: renaming) { favorite in
+                TextField("Garage", text: $nickname)
+                Button("Save") { model.rename(favorite, to: nickname) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Shown on the tile and used by Siri (e.g. \"Open Garage in Tratis\").")
+            }
+            .alert("Door Unavailable", isPresented: Binding(present: $unavailable), presenting: unavailable) { favorite in
+                Button("Keep", role: .cancel) {}
+                Button("Remove Favorite", role: .destructive) { withAnimation { model.remove(favorite) } }
+            } message: { favorite in
+                Text("\(favorite.title) is no longer available on the server.")
+            }
         }
     }
 
     /// Tap unlocks; hold opens the menu or picks the tile up to drag it to a new spot.
     private var grid: some View {
-        ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(spacing: 12), count: 2), spacing: 12) {
-                ForEach(model.favorites) { favorite in
-                    Button { tap(favorite) } label: { DoorTile(favorite: favorite) }
-                        .buttonStyle(PressStyle())
-                        .contextMenu { menu(favorite) }
-                        .draggable(favorite.id)
-                        .dropDestination(for: String.self) { ids, _ in drop(ids.first, on: favorite) }
-                }
+        LazyVGrid(columns: Array(repeating: GridItem(spacing: 12), count: 2), spacing: 12) {
+            ForEach(model.favorites) { favorite in
+                Button { tap(favorite) } label: { DoorTile(favorite: favorite) }
+                    .buttonStyle(PressStyle())
+                    .contextMenu { menu(favorite) }
+                    .draggable(favorite.id)
+                    .dropDestination(for: String.self) { ids, _ in drop(ids.first, on: favorite) }
             }
-            .padding(16)
         }
+        .padding(16)
     }
 
     private var empty: some View {
@@ -156,11 +155,10 @@ struct NearbyView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView { list }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay { if model.nearbyDoors.isEmpty { empty } }
-                .modifier(DoorsChrome(showAllDoors: $showAllDoors))
-                .animation(.snappy, value: model.nearbyDoors.map(\.id))
+            ScrollView {
+                if model.nearbyDoors.isEmpty { empty.containerRelativeFrame([.horizontal, .vertical]) } else { list }
+            }
+            .modifier(DoorsChrome(showAllDoors: $showAllDoors))
         }
     }
 
@@ -173,23 +171,25 @@ struct NearbyView: View {
                     Text(doors.count == 1 ? "1 door in range" : "\(doors.count) doors in range")
                 }
                 .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
-                card(hero) { NearbyHero(nearby: hero) }
+                // A new closest door is a new card: no morphing, and no haptic from the old door's state.
+                card(hero, isHero: true) { NearbyHero(nearby: hero) }.id(hero.id)
                 if doors.count > 1 {
                     Text("Also in range").font(.footnote).textCase(.uppercase).foregroundStyle(.secondary)
                         .padding(.horizontal, 4).padding(.top, 14)
-                    ForEach(doors.dropFirst()) { nearby in card(nearby) { NearbyRow(nearby: nearby) } }
+                    ForEach(doors.dropFirst()) { nearby in card(nearby, isHero: false) { NearbyRow(nearby: nearby) } }
                 }
             }
             .padding(16)
+            .animation(.snappy, value: doors.map(\.id))
         }
     }
 
     /// The whole card unlocks; the star sits on top of it, so tapping it never unlocks.
-    private func card(_ nearby: NearbyDoor, @ViewBuilder label: () -> some View) -> some View {
+    private func card(_ nearby: NearbyDoor, isHero: Bool, @ViewBuilder label: () -> some View) -> some View {
         Button { Task { await model.unlock(nearby.favorite) } } label: { label() }
             .buttonStyle(PressStyle())
-            .overlay(alignment: nearby.id == model.nearbyDoors.first?.id ? .topTrailing : .trailing) {
-                StarButton(nearby: nearby).padding(nearby.id == model.nearbyDoors.first?.id ? 20 : 12)
+            .overlay(alignment: isHero ? .topTrailing : .trailing) {
+                StarButton(nearby: nearby).padding(isHero ? 20 : 12)
             }
     }
 

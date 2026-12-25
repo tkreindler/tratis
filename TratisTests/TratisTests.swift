@@ -568,6 +568,14 @@ func utc(_ text: String) -> Date { try! Date(text, strategy: .iso8601.year().mon
         #expect(Set(tracker.entries.keys) == ["B"])
     }
 
+    @Test func pausedTimeIsNotSilence() {
+        var tracker = NearbyTracker()
+        tracker.record(serial: "A", rssi: -70, at: t0)
+        tracker.resume(now: t0 + 10)
+        tracker.prune(now: t0 + 10)
+        #expect(tracker.entries["A"]?.lastSeen == t0 + 10 && tracker.entries["A"]?.rssi == -70)
+    }
+
     @Test func rankingFiltersAndSortsClosestFirst() {
         var tracker = NearbyTracker()
         tracker.record(serial: "FAR", rssi: -85, at: t0)
