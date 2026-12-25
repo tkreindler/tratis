@@ -10,7 +10,15 @@ struct TratisApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if model.signedIn { RootView() } else { SignInView() }
+                if model.signedIn {
+                    #if DEBUG
+                    RootView(initialTab: model.demoTab)
+                    #else
+                    RootView()
+                    #endif
+                } else {
+                    SignInView()
+                }
             }
             .environment(model)
             // Cached favorites are already on screen; the server list refreshes behind them.
