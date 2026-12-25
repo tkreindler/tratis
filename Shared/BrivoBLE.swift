@@ -165,13 +165,17 @@ nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManage
         }
     }
 
-    /// The reader advertises its 8-byte serial as service data for the Brivo service.
+    /// The reader advertises its 8-byte serial as service data for the Brivo service (uppercase hex here).
     /// The `BRVO` name and the service data can come in separate packets, so either is enough.
-    static func matches(_ advertisement: [String: Any], serial: String) -> Bool {
+    static func advertisedSerials(_ advertisement: [String: Any]) -> [String] {
         let serviceData = advertisement[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] ?? [:]
         let candidates = advertisement[CBAdvertisementDataLocalNameKey] as? String == "BRVO"
             ? Array(serviceData.values) : serviceData[service].map { [$0] } ?? []
-        return candidates.contains { data in data.map { String(format: "%02X", $0) }.joined() == serial.uppercased() }
+        return candidates.map { data in data.map { String(format: "%02X", $0) }.joined() }
+    }
+
+    static func matches(_ advertisement: [String: Any], serial: String) -> Bool {
+        advertisedSerials(advertisement).contains(serial.uppercased())
     }
 }
 
