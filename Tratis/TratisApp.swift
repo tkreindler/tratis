@@ -23,7 +23,9 @@ struct TratisApp: App {
             .environment(model)
             // Cached favorites are already on screen; the server list refreshes behind them.
             .onChange(of: scenePhase, initial: true) {
-                if scenePhase == .active { Task { await model.reload() } }
+                // Skips quick peeks (Control Center, App Switcher) right after a sync.
+                guard scenePhase == .active, model.syncedAt.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true else { return }
+                Task { await model.reload() }
             }
             // Signed out, the scanner isn't created, so the Bluetooth prompt never shows on the Sign-In screen.
             .onChange(of: model.signedIn && scenePhase == .active, initial: true) { _, on in model.scanNearby(on) }

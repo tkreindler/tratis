@@ -55,6 +55,7 @@ final class AppModel {
     @ObservationIgnored private let scanner = NearbyScanner()
     @ObservationIgnored private var tracker = NearbyTracker()
     @ObservationIgnored private var bluetoothUnlocks = 0
+    @ObservationIgnored private var loggedUnknownSerials: Set<String> = []
     #if DEBUG
     @ObservationIgnored var demo = false
     @ObservationIgnored var demoTab = RootView.Tab.favorites
@@ -95,6 +96,7 @@ final class AppModel {
     func signOut() async {
         await auth.signOut()
         (user, properties, doors, states, error, syncedAt, signedIn) = (nil, [], [], [:], nil, nil, false)
+        (bluetooth, tracker, nearbyDoors, loggedUnknownSerials) = (.idle, NearbyTracker(), [], [])
     }
 
     func reload() async {
@@ -179,24 +181,26 @@ final class AppModel {
         nearbyDoors.contains { $0.serial == favorite.serialNumber?.uppercased() }
     }
 
+    /// `.idle` (stopped or paused) freezes the list; only a Bluetooth problem clears it.
     private func apply(_ update: NearbyScanner.Update) {
-        bluetooth = update.status
-        if update.status != .scanning { tracker = NearbyTracker() }
+        if update.status != .idle, bluetooth != update.status { bluetooth = update.status }
+        if [.poweredOff, .unauthorized, .unsupported].contains(update.status) { tracker = NearbyTracker() }
         for sample in update.samples { tracker.record(serial: sample.serial, rssi: sample.rssi, at: sample.date) }
-        // A paused scan hears nothing, so the door being opened must not time out meanwhile.
-        if bluetoothUnlocks == 0 { tracker.prune(now: .now) }
+        if update.status == .scanning {
+            // Public broadcast IDs, logged once each, to spot readers that match no door.
+            let known = knownBLEDoors()
+            for sample in update.samples where known[sample.serial] == nil && loggedUnknownSerials.insert(sample.serial).inserted {
+                Diagnostics.shared.log("BLE unmapped reader \(sample.serial) (RSSI \(sample.rssi))")
+            }
+            // A paused scan hears nothing, so the door being opened must not time out meanwhile.
+            if bluetoothUnlocks == 0 { tracker.prune(now: .now) }
+        }
         updateNearby()
     }
 
     /// Matches heard serials to the current property's doors, plus BLE favorites (instant at launch, and other properties).
     private func updateNearby() {
-        var known: [String: Favorite] = [:]
-        for favorite in favorites where favorite.isAvailableOnServer {
-            if let serial = favorite.serialNumber?.uppercased() { known[serial] = favorite }
-        }
-        for door in doors {
-            if let serial = door.bleSerial?.uppercased(), let favorite = favorite(door) { known[serial] = favorite }
-        }
+        let known = knownBLEDoors()
         let nearby = tracker.ranked(matching: Set(known.keys)).compactMap { entry in
             known[entry.serial].map { favorite in
                 NearbyDoor(favorite: favorite, serial: entry.serial, proximity: entry.proximity,
@@ -204,6 +208,17 @@ final class AppModel {
             }
         }
         if nearby != nearbyDoors { nearbyDoors = nearby }
+    }
+
+    private func knownBLEDoors() -> [String: Favorite] {
+        var known: [String: Favorite] = [:]
+        for favorite in favorites where favorite.isAvailableOnServer {
+            if let serial = favorite.serialNumber?.uppercased() { known[serial] = favorite }
+        }
+        for door in doors {
+            if let serial = door.bleSerial?.uppercased(), let favorite = favorite(door) { known[serial] = favorite }
+        }
+        return known
     }
 
     // MARK: Unlock
@@ -232,6 +247,7 @@ final class AppModel {
         scanner.setPaused(true)
         defer {
             bluetoothUnlocks -= 1
+            if bluetoothUnlocks == 0 { tracker.resume(now: .now) }
             scanner.setPaused(bluetoothUnlocks > 0)
         }
         try await door.unlock(auth: auth)
