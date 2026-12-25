@@ -520,3 +520,97 @@ func utc(_ text: String) -> Date { try! Date(text, strategy: .iso8601.year().mon
         #expect(online[0].serialNumber == nil)
     }
 }
+
+// MARK: Nearby
+
+@Suite struct NearbyTests {
+    @Test func advertisedSerials() {
+        let serial: [UInt8] = [0x0A, 0x1B, 0x2C, 0x3D, 0x4E, 0x5F, 0x60, 0x71]
+        let other = CBUUID(string: "FEAA")
+        #expect(BrivoBLE.advertisedSerials([CBAdvertisementDataServiceDataKey: [BrivoBLE.service: Data(serial)]]) == ["0A1B2C3D4E5F6071"])
+        #expect(BrivoBLE.advertisedSerials([CBAdvertisementDataLocalNameKey: "BRVO",
+                                            CBAdvertisementDataServiceDataKey: [other: Data(serial)]]) == ["0A1B2C3D4E5F6071"])
+        #expect(BrivoBLE.advertisedSerials([CBAdvertisementDataServiceDataKey: [other: Data(serial)]]).isEmpty)
+        #expect(BrivoBLE.advertisedSerials([CBAdvertisementDataLocalNameKey: "BRVO"]).isEmpty)
+        #expect(BrivoBLE.advertisedSerials([:]).isEmpty)
+    }
+
+    @Test func smoothingIgnoresInvalidReadings() {
+        var tracker = NearbyTracker()
+        tracker.record(serial: "A", rssi: -80, at: t0)
+        #expect(tracker.entries["A"]?.rssi == -80)
+        tracker.record(serial: "A", rssi: -60, at: t0 + 1)
+        #expect(tracker.entries["A"]?.rssi == -73) // -80 + 0.35 × 20
+        tracker.record(serial: "A", rssi: 127, at: t0 + 2)
+        tracker.record(serial: "A", rssi: 0, at: t0 + 2)
+        #expect(tracker.entries["A"] == .init(serial: "A", rssi: -73, lastSeen: t0 + 1))
+        tracker.record(serial: "B", rssi: 127, at: t0)
+        #expect(tracker.entries["B"] == nil)
+    }
+
+    @Test func proximityBands() {
+        typealias P = NearbyTracker.Proximity
+        #expect(P(rssi: -40) == .veryClose && P(rssi: -60) == .veryClose)
+        #expect(P(rssi: -60.5) == .near && P(rssi: -61) == .near && P(rssi: -75) == .near)
+        #expect(P(rssi: -75.5) == .inRange && P(rssi: -95) == .inRange)
+        #expect([P.inRange, .near, .veryClose].map(\.bars) == [2, 3, 4])
+        #expect([P.inRange, .near, .veryClose].map(\.label) == ["In range", "Near", "Very close"])
+        #expect(P.inRange < .near && P.near < .veryClose)
+    }
+
+    @Test func staleReadersArePruned() {
+        var tracker = NearbyTracker()
+        tracker.record(serial: "A", rssi: -70, at: t0)
+        tracker.record(serial: "B", rssi: -70, at: t0 + 3)
+        tracker.prune(now: t0 + 5)
+        #expect(Set(tracker.entries.keys) == ["A", "B"])
+        tracker.prune(now: t0 + 5.1)
+        #expect(Set(tracker.entries.keys) == ["B"])
+    }
+
+    @Test func rankingFiltersAndSortsClosestFirst() {
+        var tracker = NearbyTracker()
+        tracker.record(serial: "FAR", rssi: -85, at: t0)
+        tracker.record(serial: "NEAR", rssi: -55, at: t0)
+        tracker.record(serial: "MID", rssi: -70, at: t0)
+        tracker.record(serial: "UNKNOWN", rssi: -40, at: t0)
+        #expect(tracker.ranked(matching: ["FAR", "NEAR", "MID"]).map(\.serial) == ["NEAR", "MID", "FAR"])
+        #expect(tracker.heroSerial == "NEAR")
+        #expect(tracker.ranked(matching: []).isEmpty && tracker.heroSerial == nil)
+    }
+
+    @Test func heroHysteresis() {
+        var tracker = NearbyTracker()
+        var now = t0
+        /// Re-reads `serial` at exactly `rssi`: everything else is refreshed, `serial` expires, then comes back fresh.
+        func set(_ serial: String, _ rssi: Int) {
+            for (other, entry) in tracker.entries where other != serial {
+                tracker.record(serial: other, rssi: Int(entry.rssi), at: now + 10)
+            }
+            now += 10
+            tracker.prune(now: now)
+            tracker.record(serial: serial, rssi: rssi, at: now)
+        }
+        let ranked = { tracker.ranked(matching: ["A", "B", "C"]).map(\.serial) }
+
+        set("A", -60)
+        set("B", -70)
+        #expect(ranked() == ["A", "B"])
+        set("B", -55) // 5 dB stronger: A stays the hero
+        #expect(tracker.entries["B"]!.rssi - tracker.entries["A"]!.rssi == 5)
+        #expect(ranked() == ["A", "B"])
+        set("B", -54) // 6 dB: B takes over
+        #expect(ranked() == ["B", "A"])
+        set("A", -50) // and now holds against A's 4 dB lead
+        #expect(ranked() == ["B", "A"])
+        set("C", -52)
+        #expect(ranked() == ["B", "A", "C"])
+        // The hero expires: the strongest takes over at once.
+        tracker.record(serial: "A", rssi: -50, at: now + 6)
+        tracker.record(serial: "C", rssi: -52, at: now + 6)
+        tracker.prune(now: now + 6)
+        #expect(ranked() == ["A", "C"])
+        // Or stops being a known door.
+        #expect(tracker.ranked(matching: ["C"]).map(\.serial) == ["C"])
+    }
+}
