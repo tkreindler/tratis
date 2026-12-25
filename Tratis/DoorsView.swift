@@ -7,7 +7,9 @@ struct RootView: View {
     enum Tab { case favorites, nearby }
 
     @Environment(AppModel.self) private var model
-    @State private var tab = Tab.favorites
+    @State private var tab: Tab
+
+    init(initialTab: Tab = .favorites) { _tab = State(initialValue: initialTab) }
 
     var body: some View {
         TabView(selection: $tab) {
