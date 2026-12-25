@@ -27,11 +27,19 @@ final class AppModel {
     var loading = false
     var syncedAt: Date?
     var propertyID = UserDefaults.standard.string(forKey: "propertyID") {
-        didSet { UserDefaults.standard.set(propertyID, forKey: "propertyID") }
+        didSet {
+            #if DEBUG
+            if demo { return }
+            #endif
+            UserDefaults.standard.set(propertyID, forKey: "propertyID")
+        }
     }
     /// Loaded synchronously, so the grid draws on the first frame with no network.
     var favorites: [Favorite] {
         didSet {
+            #if DEBUG
+            if demo { updateNearby(); return }
+            #endif
             store.save(favorites)
             TratisShortcuts.updateAppShortcutParameters()
             updateNearby()
@@ -47,8 +55,21 @@ final class AppModel {
     @ObservationIgnored private let scanner = NearbyScanner()
     @ObservationIgnored private var tracker = NearbyTracker()
     @ObservationIgnored private var bluetoothUnlocks = 0
+    #if DEBUG
+    @ObservationIgnored var demo = false
+    @ObservationIgnored var demoTab = RootView.Tab.favorites
+    #endif
 
     init(store: FavoritesStore = FavoritesStore()) {
+        #if DEBUG
+        if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--demo=") }) {
+            self.store = FavoritesStore(suite: "demo-\(UUID().uuidString)")
+            favorites = []
+            demo = true
+            loadDemo(String(arg.dropFirst("--demo=".count)))
+            return
+        }
+        #endif
         self.store = store
         favorites = store.load()
         Task { [weak self, updates = scanner.updates] in
@@ -77,6 +98,9 @@ final class AppModel {
     }
 
     func reload() async {
+        #if DEBUG
+        if demo { return }
+        #endif
         guard signedIn, !loading else { return }
         loading = true
         defer { loading = false }
@@ -145,6 +169,9 @@ final class AppModel {
 
     /// On while signed in and in front.
     func scanNearby(_ on: Bool) {
+        #if DEBUG
+        if demo { return }
+        #endif
         if on { scanner.start() } else { scanner.stop() }
     }
 
@@ -217,4 +244,26 @@ final class AppModel {
         }
         self.error = error.localizedDescription
     }
+
+    #if DEBUG
+    private func loadDemo(_ mode: String) {
+        signedIn = true
+        propertyID = "demo"
+        bluetooth = .scanning
+        let lobby = Door(id: "1", name: "B3 - Main Lobby Door", accessPointID: 1, unlockTechnology: "Brivo (BLE)", serialNumber: "0000000000000001")
+        let fitness = Door(id: "2", name: "B3 - Fitness Club", accessPointID: 2, unlockTechnology: "Brivo (BLE)", serialNumber: "0000000000000002")
+        let trash = Door(id: "3", name: "B3 - 2nd Floor Trash", accessPointID: 3, unlockTechnology: "Brivo (BLE)", serialNumber: "0000000000000003")
+        let packages = Door(id: "4", name: "Package Room", accessPointID: 4, unlockTechnology: "Brivo (BLE)", serialNumber: "0000000000000004")
+        let garage = Door(id: "5", name: "Garage Gate", accessPointID: 5, unlockTechnology: "Brivo (Online)")
+        doors = [lobby, fitness, trash, packages, garage]
+        if mode != "nearby-empty" {
+            for (serial, rssi) in [("0000000000000001", -52), ("0000000000000002", -68), ("0000000000000003", -82)] {
+                tracker.record(serial: serial, rssi: rssi, at: .now)
+            }
+        }
+        let favs = mode == "favorites" ? [lobby, garage, fitness, packages] : [lobby]
+        favorites = favs.compactMap(favorite)
+        demoTab = mode == "favorites" ? .favorites : .nearby
+    }
+    #endif
 }

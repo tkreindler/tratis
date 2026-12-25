@@ -36,6 +36,7 @@ Operational notes, architecture details, API specs, and workflows for AI agents 
     2. `iPhone 18 Pro` (`1DC96F64-9E7E-4BAD-BBCB-DE13887F8F06`) — standard Pro size
     3. `iPhone 17 Pro Max` (`5F7A8B1B-ADDB-4787-A2FA-639B695D453A`) — large screen / user's physical device
   - **Functionality / API-call changes:** testing on **one** of these simulators is sufficient.
+  - **Signed-in UI verification (`#if DEBUG` demo mode):** launch with `xcrun simctl launch <udid> com.tristankreindler.Tratis --demo=<mode>` using `--demo=favorites` (2x2 Favorites grid with Online + in-range/out-of-range BLE doors and `3` Nearby badge), `--demo=nearby` (populated Nearby tab with hero + 2 rows), or `--demo=nearby-empty` (Nearby `ContentUnavailableView` empty state). Skips network, Bluetooth, and persistent writes, and compiles out completely in Release.
 - **UI / Simulator Control:**
   - Delegate any GUI interaction (Xcode UI settings, Simulator UI control, screenshots/clicking) to `gpt-6.1-sol` (`codex`, `reasoningEffort: "low"`).
 
