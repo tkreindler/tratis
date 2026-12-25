@@ -39,6 +39,11 @@ nonisolated struct NearbyTracker {
         entries = entries.filter { now.timeIntervalSince($0.value.lastSeen) <= timeout }
     }
 
+    /// Time spent paused (e.g. during a Bluetooth unlock) is not silence.
+    mutating func resume(now: Date) {
+        for serial in entries.keys { entries[serial]?.lastSeen = now }
+    }
+
     /// Strongest first, but the current hero keeps first place until another reader beats it by `swapMargin`.
     mutating func ranked(matching serials: Set<String>) -> [Entry] {
         var list = entries.values.filter { serials.contains($0.serial) }
@@ -72,6 +77,11 @@ nonisolated final class NearbyScanner: NSObject, @unchecked Sendable, CBCentralM
         super.init()
     }
 
+    deinit {
+        timer?.cancel()
+        continuation.finish()
+    }
+
     /// The central is created here, not in `init`, so the Bluetooth prompt waits until the user is signed in.
     func start() {
         queue.async { [self] in
@@ -82,7 +92,7 @@ nonisolated final class NearbyScanner: NSObject, @unchecked Sendable, CBCentralM
                 central = CBCentralManager(delegate: self, queue: queue, options: [CBCentralManagerOptionShowPowerAlertKey: false])
             }
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + 1, repeating: 1)
+            timer.schedule(deadline: .now() + 0.3, repeating: 1)
             timer.setEventHandler { [weak self] in self?.flush() }
             timer.resume()
             self.timer = timer
@@ -90,13 +100,15 @@ nonisolated final class NearbyScanner: NSObject, @unchecked Sendable, CBCentralM
         }
     }
 
+    /// Reports nothing, so the last list stays frozen (e.g. in the App Switcher snapshot).
     func stop() {
         queue.async { [self] in
+            guard active else { return }
             active = false
             timer?.cancel()
             timer = nil
             samples = []
-            update()
+            if let central, central.isScanning { central.stopScan() }
         }
     }
 
