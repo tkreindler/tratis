@@ -10,13 +10,15 @@ struct TratisApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if model.signedIn { FavoritesView() } else { SignInView() }
+                if model.signedIn { RootView() } else { SignInView() }
             }
             .environment(model)
             // Cached favorites are already on screen; the server list refreshes behind them.
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active { Task { await model.reload() } }
             }
+            // Signed out, the scanner isn't created, so the Bluetooth prompt never shows on the Sign-In screen.
+            .onChange(of: model.signedIn && scenePhase == .active, initial: true) { _, on in model.scanNearby(on) }
         }
     }
 }

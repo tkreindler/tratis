@@ -4,13 +4,23 @@ import Observation
 
 enum UnlockState: Equatable { case idle, unlocking, unlocked, failed(String) }
 
+/// A Bluetooth door the phone can hear right now.
+struct NearbyDoor: Equatable, Identifiable {
+    /// The saved favorite (with its nickname) when starred, otherwise one made from the door.
+    var favorite: Favorite
+    var serial: String
+    var proximity: NearbyTracker.Proximity
+    var isFavorite: Bool
+    var id: Favorite.ID { favorite.id }
+}
+
 @Observable
 final class AppModel {
     var signedIn = Keychain().load() != nil
     var error: String?
     var user: User?
     var properties: [Property] = []
-    var doors: [Door] = []
+    var doors: [Door] = [] { didSet { updateNearby() } }
     /// Doors Tratis can't open (e.g. DormaKaba), hidden from the list.
     var unsupported = 0
     var states: [Door.ID: UnlockState] = [:]
@@ -24,16 +34,26 @@ final class AppModel {
         didSet {
             store.save(favorites)
             TratisShortcuts.updateAppShortcutParameters()
+            updateNearby()
         }
     }
+    var bluetooth = NearbyScanner.Status.idle
+    /// Closest first.
+    private(set) var nearbyDoors: [NearbyDoor] = []
 
     private let store: FavoritesStore
     private let auth = AuthManager.shared
     private var api: StratisAPI { StratisAPI(auth: auth) }
+    @ObservationIgnored private let scanner = NearbyScanner()
+    @ObservationIgnored private var tracker = NearbyTracker()
+    @ObservationIgnored private var bluetoothUnlocks = 0
 
     init(store: FavoritesStore = FavoritesStore()) {
         self.store = store
         favorites = store.load()
+        Task { [weak self, updates = scanner.updates] in
+            for await update in updates { self?.apply(update) }
+        }
     }
 
     var property: Property? { properties.first { $0.id == propertyID } }
@@ -117,13 +137,55 @@ final class AppModel {
         favorites = list
     }
 
+    func toggleFavorite(_ nearby: NearbyDoor) {
+        if nearby.isFavorite { remove(nearby.favorite) } else { favorites.append(nearby.favorite) }
+    }
+
+    // MARK: Nearby
+
+    /// On while signed in and in front.
+    func scanNearby(_ on: Bool) {
+        if on { scanner.start() } else { scanner.stop() }
+    }
+
+    func isNearby(_ favorite: Favorite) -> Bool {
+        nearbyDoors.contains { $0.serial == favorite.serialNumber?.uppercased() }
+    }
+
+    private func apply(_ update: NearbyScanner.Update) {
+        bluetooth = update.status
+        if update.status != .scanning { tracker = NearbyTracker() }
+        for sample in update.samples { tracker.record(serial: sample.serial, rssi: sample.rssi, at: sample.date) }
+        // A paused scan hears nothing, so the door being opened must not time out meanwhile.
+        if bluetoothUnlocks == 0 { tracker.prune(now: .now) }
+        updateNearby()
+    }
+
+    /// Matches heard serials to the current property's doors, plus BLE favorites (instant at launch, and other properties).
+    private func updateNearby() {
+        var known: [String: Favorite] = [:]
+        for favorite in favorites where favorite.isAvailableOnServer {
+            if let serial = favorite.serialNumber?.uppercased() { known[serial] = favorite }
+        }
+        for door in doors {
+            if let serial = door.bleSerial?.uppercased(), let favorite = favorite(door) { known[serial] = favorite }
+        }
+        let nearby = tracker.ranked(matching: Set(known.keys)).compactMap { entry in
+            known[entry.serial].map { favorite in
+                NearbyDoor(favorite: favorite, serial: entry.serial, proximity: entry.proximity,
+                           isFavorite: favorites.contains { $0.id == favorite.id })
+            }
+        }
+        if nearby != nearbyDoors { nearbyDoors = nearby }
+    }
+
     // MARK: Unlock
 
     func unlock(_ door: Favorite) async {
         guard states[door.id] != .unlocking else { return }
         states[door.id] = .unlocking
         do {
-            try await door.unlock(auth: auth)
+            try await open(door)
             states[door.id] = .unlocked
             Diagnostics.shared.log("Unlocked \(door.name)")
         } catch {
@@ -134,6 +196,18 @@ final class AppModel {
         let shown = states[door.id]
         try? await Task.sleep(for: .seconds(3))
         if states[door.id] == shown { states[door.id] = .idle }
+    }
+
+    /// Pauses passive scanning during a Bluetooth unlock, so the two never compete for the radio.
+    private func open(_ door: Favorite) async throws {
+        guard door.serialNumber != nil else { return try await door.unlock(auth: auth) }
+        bluetoothUnlocks += 1
+        scanner.setPaused(true)
+        defer {
+            bluetoothUnlocks -= 1
+            scanner.setPaused(bluetoothUnlocks > 0)
+        }
+        try await door.unlock(auth: auth)
     }
 
     private func handle(_ error: Error) async {

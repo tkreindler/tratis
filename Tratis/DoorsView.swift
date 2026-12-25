@@ -1,12 +1,48 @@
 import SwiftUI
 import UIKit
 
+// MARK: Root
+
+struct RootView: View {
+    enum Tab { case favorites, nearby }
+
+    @Environment(AppModel.self) private var model
+    @State private var tab = Tab.favorites
+
+    var body: some View {
+        TabView(selection: $tab) {
+            SwiftUI.Tab("Favorites", systemImage: "star.fill", value: .favorites) { FavoritesView() }
+            SwiftUI.Tab("Nearby", systemImage: "wave.3.right", value: .nearby) { NearbyView(tab: $tab) }
+                .badge(model.nearbyDoors.count)
+        }
+    }
+}
+
+/// The title, All Doors and Account buttons with their sheets, and pull to refresh, shared by both tabs.
+struct DoorsChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var showAllDoors: Bool
+    @State private var showAccount = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Tratis")
+            .toolbar {
+                Button("All Doors", systemImage: "list.bullet") { showAllDoors = true }
+                Button("Account", systemImage: "person.circle") { showAccount = true }
+            }
+            .refreshable { await model.reload() }
+            .sheet(isPresented: $showAllDoors) { AllDoorsView() }
+            .sheet(isPresented: $showAccount) { AccountView() }
+    }
+}
+
 // MARK: Favorites grid
 
 struct FavoritesView: View {
     @Environment(AppModel.self) private var model
     @State private var showAllDoors = false
-    @State private var showAccount = false
     @State private var renaming: Favorite?
     @State private var nickname = ""
     @State private var unavailable: Favorite?
@@ -15,14 +51,7 @@ struct FavoritesView: View {
         NavigationStack {
             grid
                 .overlay { if model.favorites.isEmpty { empty } }
-                .navigationTitle("Tratis")
-                .toolbar {
-                    Button("All Doors", systemImage: "list.bullet") { showAllDoors = true }
-                    Button("Account", systemImage: "person.circle") { showAccount = true }
-                }
-                .refreshable { await model.reload() }
-                .sheet(isPresented: $showAllDoors) { AllDoorsView() }
-                .sheet(isPresented: $showAccount) { AccountView() }
+                .modifier(DoorsChrome(showAllDoors: $showAllDoors))
                 .alert("Rename", isPresented: Binding(present: $renaming), presenting: renaming) { favorite in
                     TextField("Garage", text: $nickname)
                     Button("Save") { model.rename(favorite, to: nickname) }
@@ -53,7 +82,6 @@ struct FavoritesView: View {
             }
             .padding(16)
         }
-        .background(Color(.systemGroupedBackground))
     }
 
     private var empty: some View {
@@ -97,53 +125,231 @@ struct DoorTile: View {
 
     var body: some View {
         let state = model.states[favorite.id] ?? .idle
-        let tint: Color = switch state {
+
+        VStack(alignment: .leading) {
+            HStack(alignment: .top) {
+                UnlockBadge(state: state, symbol: favorite.symbol(open: state == .unlocked))
+                Spacer()
+                if !favorite.isAvailableOnServer { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                else if favorite.serialNumber != nil { BluetoothBadge(inRange: model.isNearby(favorite)) }
+            }
+            Spacer(minLength: 16)
+            Text(favorite.title).font(.headline).lineLimit(2, reservesSpace: true)
+            StateText(state: state, idle: favorite.isAvailableOnServer ? "Tap to open" : "Unavailable")
+                .font(.subheadline).foregroundStyle(state.tint)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .unlockCard(state, cornerRadius: 24)
+        .opacity(favorite.isAvailableOnServer ? 1 : 0.5)
+    }
+}
+
+// MARK: Nearby
+
+struct NearbyView: View {
+    @Environment(AppModel.self) private var model
+    @Binding var tab: RootView.Tab
+    @State private var showAllDoors = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView { list }
+                .overlay { if model.nearbyDoors.isEmpty { empty } }
+                .modifier(DoorsChrome(showAllDoors: $showAllDoors))
+                .animation(.snappy, value: model.nearbyDoors.map(\.id))
+        }
+    }
+
+    @ViewBuilder private var list: some View {
+        let doors = model.nearbyDoors
+        if let hero = doors.first {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle().fill(.green).frame(width: 7, height: 7)
+                    Text(doors.count == 1 ? "1 door in range" : "\(doors.count) doors in range")
+                }
+                .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
+                card(hero) { NearbyHero(nearby: hero) }
+                if doors.count > 1 {
+                    Text("Also in range").font(.footnote).textCase(.uppercase).foregroundStyle(.secondary)
+                        .padding(.horizontal, 4).padding(.top, 14)
+                    ForEach(doors.dropFirst()) { nearby in card(nearby) { NearbyRow(nearby: nearby) } }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    /// The whole card unlocks; the star sits on top of it, so tapping it never unlocks.
+    private func card(_ nearby: NearbyDoor, @ViewBuilder label: () -> some View) -> some View {
+        Button { Task { await model.unlock(nearby.favorite) } } label: { label() }
+            .buttonStyle(PressStyle())
+            .overlay(alignment: nearby.id == model.nearbyDoors.first?.id ? .topTrailing : .trailing) {
+                StarButton(nearby: nearby).padding(nearby.id == model.nearbyDoors.first?.id ? 20 : 12)
+            }
+    }
+
+    @ViewBuilder private var empty: some View {
+        switch model.bluetooth {
+        case .poweredOff:
+            unavailable("Bluetooth Is Off", "antenna.radiowaves.left.and.right.slash", "Turn on Bluetooth to find nearby doors.")
+        case .unauthorized:
+            unavailable("Bluetooth Access Needed", "hand.raised", "Allow Bluetooth for Tratis in Settings to see nearby doors.")
+        default:
+            unavailable("No Doors Nearby", "wave.3.right", "Walk near a Bluetooth door to unlock it here.", allDoors: true)
+        }
+    }
+
+    private func unavailable(_ title: String, _ symbol: String, _ message: String, allDoors: Bool = false) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: symbol)
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Show Favorites") { tab = .favorites }.buttonStyle(.borderedProminent)
+            if allDoors { Button("All Doors") { showAllDoors = true } }
+        }
+    }
+}
+
+/// The closest door: a big target with room for a thumb.
+struct NearbyHero: View {
+    @Environment(AppModel.self) private var model
+    let nearby: NearbyDoor
+
+    var body: some View {
+        let state = model.states[nearby.id] ?? .idle
+
+        VStack(alignment: .leading, spacing: 0) {
+            UnlockBadge(state: state, symbol: nearby.favorite.symbol(open: state == .unlocked), size: 64)
+            Text("Closest").font(.caption.weight(.semibold)).textCase(.uppercase).tracking(0.6)
+                .foregroundStyle(.tint).padding(.top, 18)
+            Text(nearby.favorite.title).font(.title2.bold()).lineLimit(2).padding(.top, 4)
+            Spacer(minLength: 20)
+            HStack {
+                StateText(state: state, idle: "Tap to open").font(.headline).foregroundStyle(state == .idle ? .accentColor : state.tint)
+                Spacer()
+                SignalLabel(proximity: nearby.proximity).foregroundStyle(.tint)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, minHeight: 210, alignment: .leading)
+        .unlockCard(state, cornerRadius: 28)
+    }
+}
+
+struct NearbyRow: View {
+    @Environment(AppModel.self) private var model
+    let nearby: NearbyDoor
+
+    var body: some View {
+        let state = model.states[nearby.id] ?? .idle
+
+        HStack(spacing: 12) {
+            UnlockBadge(state: state, symbol: nearby.favorite.symbol(open: state == .unlocked))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(nearby.favorite.title).font(.headline).lineLimit(1)
+                HStack(spacing: 6) {
+                    SignalLabel(proximity: nearby.proximity).foregroundStyle(.secondary)
+                    if state != .idle { StateText(state: state, idle: "").font(.footnote).foregroundStyle(state.tint) }
+                }
+            }
+            Spacer(minLength: 48) // the star
+        }
+        .padding(12)
+        .unlockCard(state, cornerRadius: 22)
+    }
+}
+
+/// 4 bars and a word; no dBm.
+struct SignalLabel: View {
+    let proximity: NearbyTracker.Proximity
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "cellularbars", variableValue: Double(proximity.bars) / 4)
+            Text(proximity.label).foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct StarButton: View {
+    @Environment(AppModel.self) private var model
+    let nearby: NearbyDoor
+
+    var body: some View {
+        Button { withAnimation { model.toggleFavorite(nearby) } } label: {
+            Image(systemName: nearby.isFavorite ? "star.fill" : "star")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(nearby.isFavorite ? AnyShapeStyle(.yellow) : AnyShapeStyle(.secondary))
+                .frame(width: 36, height: 36)
+                .background(.fill.tertiary, in: .circle)
+                .contentShape(.circle)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(nearby.isFavorite ? "Unfavorite" : "Favorite")
+        .sensoryFeedback(.selection, trigger: nearby.isFavorite)
+    }
+}
+
+// MARK: Shared pieces
+
+extension UnlockState {
+    var tint: Color {
+        switch self {
         case .idle: .secondary
         case .unlocking: .accentColor
         case .unlocked: .green
         case .failed: .red
         }
-
-        VStack(alignment: .leading) {
-            HStack(alignment: .top) {
-                UnlockIcon(state: state, symbol: favorite.symbol(open: state == .unlocked))
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(state == .idle ? Color.primary : .white)
-                    .tint(.white)
-                    .frame(width: 44, height: 44)
-                    .background(state == .idle ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(tint.gradient), in: .circle)
-                Spacer()
-                if !favorite.isAvailableOnServer { Image(systemName: "info.circle").foregroundStyle(.secondary) }
-                else if favorite.serialNumber != nil { BluetoothBadge() }
-            }
-            Spacer(minLength: 16)
-            Text(favorite.title).font(.headline).lineLimit(2, reservesSpace: true)
-            Group {
-                switch state {
-                case .idle: Text(favorite.isAvailableOnServer ? "Tap to open" : "Unavailable")
-                case .unlocking: Text("Opening…")
-                case .unlocked: Text("Unlocked")
-                case .failed(let message): Text(message)
-                }
-            }
-            .font(.subheadline).foregroundStyle(tint).lineLimit(1)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
-        .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(tint, lineWidth: 2).opacity(state == .idle ? 0 : 1) }
-        .shadow(color: .green.opacity(state == .unlocked ? 0.45 : 0), radius: 16)
-        .opacity(favorite.isAvailableOnServer ? 1 : 0.5)
-        .contentShape(.rect(cornerRadius: 24))
-        .animation(.snappy, value: state)
-        .unlockFeedback(state)
     }
 }
 
-/// Marks doors that open over Bluetooth, so the phone must be nearby.
-struct BluetoothBadge: View {
+/// The door's icon in a circle, which turns into a spinner, a checkmark or an exclamation mark.
+struct UnlockBadge: View {
+    let state: UnlockState
+    let symbol: String
+    var size: CGFloat = 44
+
     var body: some View {
-        Image(systemName: "wave.3.right").font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Bluetooth")
+        UnlockIcon(state: state, symbol: symbol)
+            .font(size > 44 ? .title.weight(.semibold) : .title3.weight(.semibold))
+            .foregroundStyle(state == .idle ? Color.primary : .white)
+            .tint(.white)
+            .frame(width: size, height: size)
+            .background(state == .idle ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(state.tint.gradient), in: .circle)
+    }
+}
+
+struct StateText: View {
+    let state: UnlockState
+    let idle: String
+
+    var body: some View {
+        Group {
+            switch state {
+            case .idle: Text(idle)
+            case .unlocking: Text("Opening…")
+            case .unlocked: Text("Unlocked")
+            case .failed(let message): Text(message)
+            }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// Marks doors that open over Bluetooth, so the phone must be nearby; blue while the reader is in range.
+struct BluetoothBadge: View {
+    var inRange = false
+
+    var body: some View {
+        Image(systemName: "wave.3.right").font(.caption)
+            .foregroundStyle(inRange ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+            .accessibilityLabel(inRange ? "Bluetooth, in range" : "Bluetooth")
     }
 }
 
@@ -170,6 +376,16 @@ struct UnlockIcon: View {
 }
 
 extension View {
+    /// A grouped card that outlines in the state's color, glows green when unlocked, and plays haptics.
+    func unlockCard(_ state: UnlockState, cornerRadius: CGFloat) -> some View {
+        background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: cornerRadius))
+            .overlay { RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(state.tint, lineWidth: 2).opacity(state == .idle ? 0 : 1) }
+            .shadow(color: .green.opacity(state == .unlocked ? 0.45 : 0), radius: 16)
+            .contentShape(.rect(cornerRadius: cornerRadius))
+            .animation(.snappy, value: state)
+            .unlockFeedback(state)
+    }
+
     func unlockFeedback(_ state: UnlockState) -> some View {
         sensoryFeedback(trigger: state) { _, new in
             switch new {
