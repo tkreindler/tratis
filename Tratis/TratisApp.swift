@@ -44,6 +44,18 @@ nonisolated struct TratisShortcuts: AppShortcutsProvider {
             "Activate the \(\.$door) in \(.applicationName)",
             "Unlock a door in \(.applicationName)",
         ], shortTitle: "Unlock Door", systemImageName: "door.left.hand.open")
+        AppShortcut(intent: UnlockNearestDoorIntent(), phrases: [
+            "Open the nearest door in \(.applicationName)",
+            "Open nearest door in \(.applicationName)",
+            "Unlock the nearest door in \(.applicationName)",
+            "Unlock nearest door in \(.applicationName)",
+            "Open the closest door in \(.applicationName)",
+            "Unlock the closest door in \(.applicationName)",
+            "Open the nearest lock in \(.applicationName)",
+            "Unlock the nearest lock in \(.applicationName)",
+            "Open nearby door in \(.applicationName)",
+            "Unlock nearby door in \(.applicationName)",
+        ], shortTitle: "Unlock Nearest Door", systemImageName: "wave.3.right")
     }
 }
 
