@@ -130,6 +130,11 @@ final class AppModel {
         if reconciled != favorites { favorites = reconciled }
         (error, syncedAt) = (nil, .now)
         Diagnostics.shared.log("Synced \(doors.count) doors (\(doors.count(where: \.isBLE)) Bluetooth), \(unsupported) unsupported")
+        #if DEBUG
+        if demo { return }
+        #endif
+        // Other properties' doors stay cached, so "Unlock the nearest door" works wherever the user is.
+        store.saveBLEDoors(store.loadBLEDoors().filter { $0.propertyID != propertyID } + doors.compactMap { $0.isBLE ? favorite($0) : nil })
     }
 
     // MARK: Favorites

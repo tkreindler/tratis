@@ -519,6 +519,30 @@ func utc(_ text: String) -> Date { try! Date(text, strategy: .iso8601.year().mon
         let online = reconciled.reconciled(with: [Door(id: "2", name: "Pool Gate", accessPointID: 102)], propertyID: "42")
         #expect(online[0].serialNumber == nil)
     }
+
+    @Test func strongestPicksLoudestValidReading() {
+        #expect(BrivoBLE.strongest(["A": -80, "B": -55, "C": -70]) == "B")
+        #expect(BrivoBLE.strongest(["A": 127, "B": 0, "C": -90]) == "C")
+        #expect(BrivoBLE.strongest(["A": 127, "B": 0]) == nil)
+        #expect(BrivoBLE.strongest([:]) == nil)
+    }
+
+    @Test func allBLEDoorsMergesFavoritesAndCache() {
+        let store = testStore()
+        let pool = Favorite(id: "2", accessPointID: 102, propertyID: "42", name: "Pool Gate", nickname: "Pool", serialNumber: "0a1b2c3d4e5f6071")
+        let gone = Favorite(id: "5", accessPointID: 105, propertyID: "42", name: "Old Gate", isAvailableOnServer: false, serialNumber: "00000000000000AA")
+        let online = Favorite(id: "1", accessPointID: 101, propertyID: "42", name: "Lobby")
+        store.save([online, pool, gone])
+        #expect(store.allBLEDoors() == [pool])
+
+        let cachedPool = Favorite(id: "2", accessPointID: 102, propertyID: "42", name: "Pool Gate", serialNumber: "0A1B2C3D4E5F6071")
+        let gym = Favorite(id: "3", accessPointID: 103, propertyID: "7", name: "Gym", serialNumber: "00000000000000BB")
+        store.saveBLEDoors([cachedPool, gym])
+        #expect(store.loadBLEDoors() == [cachedPool, gym])
+        // The favorite wins (nickname kept), one entry per serial, the unavailable favorite and online door stay out.
+        #expect(store.allBLEDoors() == [pool, gym])
+        #expect(store.allBLEDoors().map(\.title) == ["Pool", "Gym"])
+    }
 }
 
 // MARK: Nearby

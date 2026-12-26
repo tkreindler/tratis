@@ -38,6 +38,23 @@ nonisolated struct FavoritesStore: Sendable {
     func save(_ favorites: [Favorite]) {
         defaults.set(try? JSONEncoder().encode(favorites), forKey: "favorites")
     }
+
+    /// Every Bluetooth door seen in the last sync of each property, for `UnlockNearestDoorIntent`. No secrets.
+    func loadBLEDoors() -> [Favorite] {
+        defaults.data(forKey: "bleDoors").flatMap { try? JSONDecoder().decode([Favorite].self, from: $0) } ?? []
+    }
+
+    func saveBLEDoors(_ doors: [Favorite]) {
+        defaults.set(try? JSONEncoder().encode(doors), forKey: "bleDoors")
+    }
+
+    /// Available BLE favorites first (their nicknames win), then cached doors, one per serial.
+    func allBLEDoors() -> [Favorite] {
+        var serials = Set<String>()
+        return (load().filter(\.isAvailableOnServer) + loadBLEDoors()).filter { door in
+            door.serialNumber.map { serials.insert($0.uppercased()).inserted } ?? false
+        }
+    }
 }
 
 nonisolated extension [Favorite] {
