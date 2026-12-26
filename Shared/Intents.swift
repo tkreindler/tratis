@@ -71,6 +71,29 @@ struct UnlockDoorIntent: AppIntent {
     }
 }
 
+/// Scans briefly and opens the closest known Bluetooth door (favorites and cached doors from the last sync).
+struct UnlockNearestDoorIntent: AppIntent {
+    static let title: LocalizedStringResource = "Unlock Nearest Door"
+    static let description = IntentDescription("Finds and opens the closest Bluetooth door.")
+    static let supportedModes: IntentModes = .background
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let candidates = FavoritesStore().allBLEDoors()
+        guard !candidates.isEmpty else { throw APIError.failed("Open Tratis to load your Bluetooth doors.") }
+        guard let credential = await AuthManager.shared.brivoCredential() else {
+            throw APIError.failed("Open Tratis and refresh doors to set up Bluetooth unlocking.")
+        }
+        do {
+            let unlocked = try await BrivoBLE.unlockNearest(candidates: candidates, credential: credential)
+            Diagnostics.shared.log("Intent unlocked nearest \(unlocked.name)")
+            return .result(dialog: "\(unlocked.title) unlocked.")
+        } catch {
+            Diagnostics.shared.log("Intent unlock nearest failed: \(error.localizedDescription)")
+            throw error
+        }
+    }
+}
+
 nonisolated extension APIError: CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource { "\(errorDescription ?? "")" }
 }

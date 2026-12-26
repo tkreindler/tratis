@@ -2,6 +2,7 @@ import CoreBluetooth
 import Foundation
 
 /// Opens one Brivo BLE reader: find it by the serial it advertises, connect, write one signed 36-byte command, read the reply.
+/// With several candidate doors it listens for `window` seconds after the first one is heard and opens the strongest.
 /// Every CoreBluetooth call and callback runs on `queue`, which owns all mutable state.
 nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let service = CBUUID(string: "3420D81A-AF2C-11E5-BF7F-FEFF819CDC9F")
@@ -9,30 +10,57 @@ nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManage
     static let endOfTransmission: [UInt8] = [0x00, 0xFE, 0x00, 0x0C, 0x43]
 
     static func unlock(serial: String, accessPointID: Int, credential: BrivoBLECredential) async throws {
-        try await BrivoBLE(serial: serial, command: command(credential: credential, accessPointID: accessPointID, date: .now)).run()
+        _ = try await BrivoBLE(doors: [serial.uppercased(): accessPointID], credential: credential, window: 0, scanTimeout: 10,
+                               notFound: "Couldn't find the door nearby. Move closer and try again.").run()
+    }
+
+    /// Opens whichever of `candidates` sounds closest and returns it.
+    static func unlockNearest(candidates: [Favorite], credential: BrivoBLECredential) async throws -> Favorite {
+        var lookup: [String: Favorite] = [:]
+        for door in candidates {
+            if let serial = door.serialNumber?.uppercased(), lookup[serial] == nil { lookup[serial] = door }
+        }
+        guard !lookup.isEmpty else { throw APIError.failed("Open Tratis and refresh doors to set up Bluetooth doors.") }
+        // 1.2 s lets neighboring readers advertise too, so the first one heard isn't automatically the winner.
+        let serial = try await BrivoBLE(doors: lookup.mapValues(\.accessPointID), credential: credential, window: 1.2, scanTimeout: 5,
+                                        notFound: "No nearby Bluetooth doors found. Move closer and try again.").run()
+        guard let door = lookup[serial] else { throw APIError.failed("No nearby Bluetooth doors found. Move closer and try again.") }
+        return door
+    }
+
+    /// The serial with the highest valid RSSI. CoreBluetooth reports 127 (or other values `>= 0`) when it has none.
+    static func strongest(_ seen: [String: Int]) -> String? {
+        seen.filter { $0.value < 0 }.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key
     }
 
     private let queue = DispatchQueue(label: "com.tristankreindler.Tratis.ble")
-    private let serial: String
-    private let command: Data
+    /// Serial (uppercase) to access point ID.
+    private let doors: [String: Int]
+    private let credential: BrivoBLECredential
+    private let window: Double
+    private let scanTimeout: Double
+    private let notFound: String
     private let start = ContinuousClock.now
     private var central: CBCentralManager?
+    private var heard: [String: (peripheral: CBPeripheral, rssi: Int)] = [:]
+    private var winner: String?
+    private var command = Data()
     private var peripheral: CBPeripheral?
     private var data: CBCharacteristic?
-    private var continuation: CheckedContinuation<Void, Error>?
+    private var continuation: CheckedContinuation<String, Error>?
     private var done = false
     private var deadline = 0
     private var retries = 1
     private var acknowledged = false
 
-    private init(serial: String, command: [UInt8]) {
-        self.serial = serial.uppercased()
-        self.command = Data(command)
+    private init(doors: [String: Int], credential: BrivoBLECredential, window: Double, scanTimeout: Double, notFound: String) {
+        (self.doors, self.credential, self.window, self.scanTimeout, self.notFound) = (doors, credential, window, scanTimeout, notFound)
     }
 
-    private func run() async throws {
+    /// Returns the serial that was opened.
+    private func run() async throws -> String {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
                 queue.async { self.start(continuation) }
             }
         } onCancel: {
@@ -40,7 +68,7 @@ nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManage
         }
     }
 
-    private func start(_ continuation: CheckedContinuation<Void, Error>) {
+    private func start(_ continuation: CheckedContinuation<String, Error>) {
         guard !done else { return continuation.resume(throwing: CancellationError()) } // cancelled before starting
         self.continuation = continuation
         central = CBCentralManager(delegate: self, queue: queue)
@@ -57,15 +85,20 @@ nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManage
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         central?.delegate = nil
         log(error.map { "failed: \($0.localizedDescription)" } ?? "unlocked")
-        if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
+        if let error { continuation?.resume(throwing: error) } else { continuation?.resume(returning: winner ?? "") }
         continuation = nil
     }
 
     /// Finishes with `error` (or success if `nil`) unless the next step starts first.
     private func expire(in seconds: Double, with error: Error?) {
+        after(seconds) { self.finish(error) }
+    }
+
+    /// Runs `action` in `seconds` unless another step is scheduled first.
+    private func after(_ seconds: Double, _ action: @escaping () -> Void) {
         deadline += 1
         let mine = deadline
-        queue.asyncAfter(deadline: .now() + seconds) { if self.deadline == mine { self.finish(error) } }
+        queue.asyncAfter(deadline: .now() + seconds) { if self.deadline == mine { action() } }
     }
 
     private static let stalled = APIError.failed("The door stopped responding. Try again.")
@@ -83,11 +116,11 @@ nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManage
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
-        case .poweredOn where peripheral == nil:
-            log("scanning")
+        case .poweredOn where peripheral == nil && heard.isEmpty:
+            log("scanning for \(doors.count) door(s)")
             // Not filtered by service: the serial arrives as service data, apart from the advertised services.
             central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
-            expire(in: 10, with: APIError.failed("Couldn't find the door nearby. Move closer and try again."))
+            expire(in: scanTimeout, with: APIError.failed(notFound))
         case .poweredOff: finish(APIError.failed("Turn on Bluetooth to unlock this door."))
         case .unauthorized: finish(APIError.failed("Allow Bluetooth for Tratis in Settings to unlock this door."))
         case .unsupported: finish(APIError.failed("This device can't unlock Bluetooth doors."))
@@ -97,10 +130,30 @@ nonisolated final class BrivoBLE: NSObject, @unchecked Sendable, CBCentralManage
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi: NSNumber) {
-        guard self.peripheral == nil, Self.matches(advertisementData, serial: serial) else { return }
+        guard self.peripheral == nil else { return }
+        for serial in Self.advertisedSerials(advertisementData) where doors[serial] != nil {
+            if window == 0 { return connect(serial, peripheral, rssi: rssi.intValue) }
+            guard rssi.intValue < 0 else { continue }
+            if heard.isEmpty { after(window) { self.connectStrongest() } }
+            heard[serial] = (peripheral, max(rssi.intValue, heard[serial]?.rssi ?? .min))
+        }
+    }
+
+    private func connectStrongest() {
+        guard let serial = Self.strongest(heard.mapValues(\.rssi)), let reader = heard[serial] else {
+            return finish(APIError.failed(notFound))
+        }
+        log("heard \(heard.count) reader(s), picking the strongest")
+        connect(serial, reader.peripheral, rssi: reader.rssi)
+    }
+
+    /// The command is signed now, so its 30-second window is as fresh as possible.
+    private func connect(_ serial: String, _ peripheral: CBPeripheral, rssi: Int) {
+        guard let central, let accessPointID = doors[serial] else { return }
         log("found reader, RSSI \(rssi)")
         central.stopScan()
-        self.peripheral = peripheral
+        (winner, self.peripheral) = (serial, peripheral)
+        command = Data(Self.command(credential: credential, accessPointID: accessPointID, date: .now))
         peripheral.delegate = self
         central.connect(peripheral)
         expire(in: 5, with: Self.stalled)
